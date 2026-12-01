@@ -91,6 +91,22 @@ test('O2 (owns s2) joins s1 with valid invite fails', async () => {
   await assertFails(join('O2', 'GOODCODE'));
 });
 
+test('join after store deleted fails', async () => {
+  await assertSucceeds(deleteDoc(doc(db('O'), S)));
+  await assertFails(join('X', 'GOODCODE'));
+});
+test('s1 invite cannot join s2', async () => {
+  await env.withSecurityRulesDisabled(ctx => setDoc(doc(ctx.firestore(), 'stores', 's2'), { name: 'S2', owner: 'O2', created: 1 }));
+  const d = db('X'), b = writeBatch(d);
+  b.set(doc(d, 'stores', 's2', 'members', 'X'), { role: 'helper', name: 'X', email: 'e', joined: 2, invite: 'GOODCODE' });
+  b.update(doc(d, 'invites', 'GOODCODE'), { used: 'X' });
+  b.set(doc(d, 'users', 'X'), { store: 's2' });
+  await assertFails(b.commit());
+});
+// Current behavior, not a goal: any signed-in user who has the code can mark it used without joining
+// (the invite rule can't see the rest of the batch cheaply). Harm is limited to wasting one code.
+test('signed-in user with a store can burn an invite without joining', () => assertSucceeds(updateDoc(doc(db('H'), 'invites', 'GOODCODE'), { used: 'H' })));
+
 test('removed helper write fails', async () => {
   await assertSucceeds(deleteDoc(doc(db('O'), S, 'members', 'H')));
   await assertFails(setDoc(doc(db('H'), S, 'sales', 'n1'), sale('H')));

@@ -95,7 +95,6 @@ main{padding-top:14px;padding-bottom:190px}
 .auth-hero small{display:block;opacity:.85;font-size:15px;margin-top:4px}
 .auth main{padding-top:18px;padding-bottom:40px}
 .otp-code{font-family:var(--display);font-weight:800;letter-spacing:.12em}
-.linkbtn.ant-btn{padding-inline:0}
 </style>
 </head>
 <body>
@@ -767,7 +766,7 @@ if (!window.React || !window.ReactDOM || !window.antd || !window.icons || !windo
 }
 const html = htm.bind(React.createElement);
 const {useState, useEffect, useReducer} = React;
-const {ConfigProvider, theme, App: AntApp, Button, Input, InputNumber, Card, List, Tag, Drawer, Empty, Popconfirm, Segmented, Alert, Form, Typography, Collapse, Spin, Switch, DatePicker} = antd;
+const {ConfigProvider, theme, App: AntApp, Button, Input, InputNumber, Card, List, Tag, Drawer, Empty, Popconfirm, Segmented, Alert, Form, Spin, Switch, DatePicker} = antd;
 const {PlusOutlined, MinusOutlined, DeleteOutlined, ShopOutlined, InboxOutlined, TeamOutlined, BarChartOutlined, UnorderedListOutlined, EditOutlined} = icons;
 
 /* ================= Helpers ================= */
@@ -777,7 +776,6 @@ const peso = n => { n = r2(n); const v = Math.abs(n).toLocaleString('en-PH', {mi
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const pad = n => String(n).padStart(2, '0');
 const dayKey = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-const clone = o => JSON.parse(JSON.stringify(o));
 const isToday = t => new Date(t).toDateString() === new Date().toDateString();
 const timeStr = t => new Date(t).toLocaleTimeString('en-PH', {hour: 'numeric', minute: '2-digit'});
 const when = t => (isToday(t) ? 'Today' : new Date(t).toLocaleDateString('en-PH', {month: 'short', day: 'numeric'})) + ' ' + timeStr(t);
@@ -786,7 +784,6 @@ const sum = (a, f) => a.reduce((x, y) => x + f(y), 0);
 const balance = c => r2(sum(c.entries || [], e => e.type === 'bayad' ? -e.amt : e.amt));
 const lowAt = p => p.low ?? 5;
 const isLow = p => (+p.stock || 0) <= lowAt(p);
-const stockStatus = p => (+p.stock || 0) <= 0 ? 'out' : isLow(p) ? 'few' : 'ok';
 const hasPack = p => !!p && +p.packSize > 1 && +p.packPrice > 0;
 const packName = p => (p.packName || '').trim() || 'Pack';
 const summary = items => items.map(i => `${i.qty} × ${i.name}`).join(', ');
@@ -911,7 +908,16 @@ const delay = ms => new Promise(r => setTimeout(r, ms));
 
 const inc = n => firebase.firestore.FieldValue.increment(n);
 // Writes are not awaited: Firestore applies them locally at once and queues them offline.
-const fail = e => { if (e && e.code === 'permission-denied') notify('Not allowed'); else console.error(e); };
+// Every refused write is counted in `lost`, shown if this phone is removed from the store.
+const fail = e => { lost++; if (e && e.code === 'permission-denied') notify('Not allowed'); else { console.error(e); notify('Couldn’t save. Try again.'); } };
+// Deleted docs leave the snapshots, so a queued delete is counted here until the server confirms it.
+const unacked = new Set();
+const track = (paths, p) => {
+  paths.forEach(x => unacked.add(x)); recount(); emit();
+  const done = () => { paths.forEach(x => unacked.delete(x)); recount(); emit(); };
+  return p.then(done, e => { done(); throw e; });
+};
+const del = r => track([r.path], r.delete());
 // Every gated feature is owner only; helpers sell, count stock and record utang.
 const canSee = feature => isOwner();
 const STORE_COLS = ['products', 'sales', 'customers', 'entries'];
@@ -959,7 +965,7 @@ const A = {
   },
   saveProduct(p){ const {id, ...d} = p; ref('products/' + id).set(d, {merge: true}).catch(fail); },
   adj(id, d){ const p = S.products[id]; if (!p || (d < 0 && (+p.stock || 0) <= 0)) return; ref('products/' + id).update({stock: inc(d)}).catch(fail); },
-  delProduct(id){ ref('products/' + id).delete().catch(fail); delete S.cart[id]; delete S.cart[id + '|pack']; emit(); notify('Product deleted'); },
+  delProduct(id){ del(ref('products/' + id)).catch(fail); delete S.cart[id]; delete S.cart[id + '|pack']; emit(); notify('Product deleted'); },
   addCust({name, phone, start}){
     const ex = Object.values(S.custs).find(c => c.name.toLowerCase() === name.toLowerCase());
     if (ex) return ex.id;
@@ -977,11 +983,11 @@ const A = {
   setDue(id, due){ ref('customers/' + id).update({due: due || null}).catch(fail); },
   reminded(id){ ref('customers/' + id).update({reminded: Date.now()}).catch(fail); },
   setPhone(id, phone){ ref('customers/' + id).update({phone: phone || null}).catch(fail); },
-  delEntry(id, eid){ ref('entries/' + eid).delete().catch(fail); },
+  delEntry(id, eid){ del(ref('entries/' + eid)).catch(fail); },
   delCust(id){
     const c = S.custs[id]; if (!c) return;
-    chunk(c.entries.map(e => ref('entries/' + e.id))).forEach(refs => { const b = fs.batch(); refs.forEach(r => b.delete(r)); b.commit().catch(fail); });
-    ref('customers/' + id).delete().catch(fail);
+    chunk(c.entries.map(e => ref('entries/' + e.id))).forEach(refs => { const b = fs.batch(); refs.forEach(r => b.delete(r)); track(refs.map(r => r.path), b.commit()).catch(fail); });
+    del(ref('customers/' + id)).catch(fail);
     notify('Customer deleted');
   },
   setStoreName(n){
@@ -1059,7 +1065,7 @@ function addHelper(){
   fs.doc('invites/' + code).set({store: sid, expires: Date.now() + 86400000, by: me.uid, used: null}).catch(fail);
   return code;
 }
-const removeMember = uid => ref('members/' + uid).delete().catch(fail);
+const removeMember = uid => del(ref('members/' + uid)).catch(fail);
 // Fresh sign-in for account deletion. Google/Apple: popup, returns true. Email: sends a link and returns false;
 // opening the link signs in fresh, and the user taps Delete my account again (it resumes where it stopped).
 async function reauth(){
@@ -1087,9 +1093,10 @@ async function deleteAccount(){
       sid = store; // same store as the open one; on the no-store screen nothing else uses sid
       const mref = ref('members/' + me.uid), m = await mref.get({source: 'server'});
       if (m.exists && m.data().role === 'owner' && (await fs.doc('stores/' + sid).get({source: 'server'})).exists){
-        await resetAll();
+        // Helpers lose access first, so none of them writes into the store while it is purged.
         const ms = await col('members').get({source: 'server'});
         await commitOps(ms.docs.filter(d => d.id !== me.uid).map(d => [d.ref, null]));
+        await resetAll();
         // shortcut: unused invites are left to expire (rules forbid listing); add an owner-scoped list rule if this matters
         await fs.doc('stores/' + sid).delete();
       }
@@ -1113,10 +1120,11 @@ async function deleteAccount(){
 
 /* ---------- Session: sign-in, store, live listeners ---------- */
 function setBanner(m){ S.banner = m || ''; emit(); }
-let unsubs = [], removing = false;
+let unsubs = [], removing = false, pend = {}, lost = 0;
+const recount = () => { S.pending = sum(Object.values(pend), n => n) + unacked.size; };
 // Also clears the last store's records, so the next session never sees or writes them.
 function stopListeners(){
-  unsubs.forEach(u => u()); unsubs = [];
+  unsubs.forEach(u => u()); unsubs = []; pend = {}; lost = 0; unacked.clear();
   Object.assign(S, {products: {}, days: {}, custs: {}, members: {}, storeName: 'Tindahan', pending: 0, cart: {}, disc: 0});
 }
 // Denied reads mean removal only if the server says our member doc is gone; otherwise keep the cache (unsynced sales).
@@ -1136,11 +1144,10 @@ const since30 = () => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(
 function openStore(s){
   stopListeners();
   sid = s; S.mode = 'store'; S.banner = ''; emit();
-  const pend = {};
   let customers = [], entries = [];
   const on = (q, key, f) => unsubs.push(q.onSnapshot({includeMetadataChanges: true}, snap => {
     if (key) pend[key] = snap.docs ? snap.docs.filter(d => d.metadata.hasPendingWrites).length : +snap.metadata.hasPendingWrites;
-    S.pending = sum(Object.values(pend), n => n);
+    recount();
     f(snap); emit();
   }, e => {
     if (e.code === 'permission-denied') denied();
@@ -1158,7 +1165,7 @@ function openStore(s){
 // Own member doc gone (or reads denied): leave the store and wipe this phone's copy of its records.
 async function removed(){
   if (removing) return; removing = true;
-  const text = `You were removed from ${S.storeName}. ${S.pending} changes were not saved.`;
+  const text = `You were removed from ${S.storeName}. ${S.pending + lost} changes were not saved.`;
   stopListeners(); notify(text);
   try { sessionStorage.setItem('tindahan-removed', text); } catch (e) {}
   // Allowed by the rules only once the member doc is gone. Don't wait forever when offline: the next open retries.
@@ -1193,7 +1200,8 @@ async function joinStore(input){
   b.set(fs.doc(`stores/${v.store}/members/${me.uid}`), {role: 'helper', name: me.name, email: me.email, joined: Date.now(), invite: code});
   b.update(inv.ref, {used: me.uid});
   b.set(fs.doc('users/' + me.uid), {store: v.store});
-  await b.commit();
+  // Refused: the store was deleted, or the code was used or expired since the read above.
+  try { await b.commit(); } catch (e) { if (e && e.code === 'permission-denied') throw userErr('That code doesn’t exist'); throw e; }
   openStore(v.store);
 }
 // Signing out wipes this phone's copy of the store (spec: a removed helper keeps cached records until sign-out).
@@ -1282,7 +1290,7 @@ function StockView({open}){
         html`<${Button} key="m" shape="circle" icon=${html`<${MinusOutlined} />`} aria-label=${'Less ' + p.name} onClick=${() => A.adj(p.id, -1)} />`,
         html`<${Button} key="p" shape="circle" icon=${html`<${PlusOutlined} />`} aria-label=${'More ' + p.name} onClick=${() => A.adj(p.id, 1)} />`,
         canSee('productEdit') && html`<${Button} key="e" icon=${html`<${EditOutlined} />`} onClick=${() => open({kind: 'product', id: p.id})}>Edit<//>`].filter(Boolean)}>
-        <${List.Item.Meta} title=${p.name} description=${html`<span>${peso(p.price)}${hasPack(p) ? html`<span>, ${packName(p)} of ${Math.round(p.packSize)}: ${peso(p.packPrice)}</span>` : null}, <span style=${isLow(p) ? {color: 'var(--red)', fontWeight: 600} : null}>${+p.stock || 0} in stock</span></span>`} />
+        <${List.Item.Meta} title=${p.name} description=${html`<span>${peso(p.price)}${hasPack(p) ? html`<span>, ${packName(p)} of ${Math.round(p.packSize)}: ${peso(p.packPrice)}</span>` : null}, <span style=${isLow(p) ? {color: 'var(--red)', fontWeight: 600} : null}>${Math.max(0, +p.stock || 0)} in stock</span></span>`} />
       <//>`} /><//>` : html`<${Card}><${Empty} description="Add your first product to start selling." /><//>`}
   </div>`;
 }
@@ -1771,7 +1779,7 @@ function NoStoreScreen(){
 /* ================= Language (English / Taglish) ================= */
 const TL = {
   'Sell': 'Magbenta', 'Sales': 'Benta', 'Stock': 'Stock', 'Utang': 'Utang', 'Report': 'Ulat',
-  'Sales today': 'Benta ngayong araw', 'Saved': 'Naka-save', 'Offline': 'Offline', 'On this phone': 'Nasa phone lang',
+  'Sales today': 'Benta ngayong araw', 'Saved': 'Naka-save', 'Offline': 'Offline',
   'Search products': 'Hanapin ang produkto', 'Out of stock': 'Ubos na', 'Few left': 'Paubos na', 'In stock': 'Meron pa',
   'Other amount': 'Ibang halaga', 'Current sale': 'Kasalukuyang benta', 'Subtotal': 'Subtotal', 'Discount': 'Discount', 'Total': 'Kabuuan',
   'Payment': 'Bayad', 'Cash received': 'Perang tinanggap', 'Change': 'Sukli', 'Optional': 'Opsyonal',
@@ -1788,9 +1796,8 @@ const TL = {
   'Also sold by pack': 'Binebenta rin nang buo', 'Tingi: sell by piece or by pack. Stock is counted in pieces.': 'Tingi o buo: magbenta kada piraso o kada pack. Ang stock ay bilang sa piraso.',
   'Pack name': 'Tawag sa pack', 'Pieces': 'Ilang piraso', 'Pack price': 'Presyo ng pack', 'Past sales stay in your records.': 'Mananatili ang mga lumang benta.',
   'Add customer': 'Magdagdag ng suki', 'Total owed to you': 'Kabuuang utang sa iyo', 'Customers overdue': 'Suking lampas na', 'Customer overdue': 'Suking lampas na',
-  'Has balance': 'May utang', 'All paid': 'Bayad na', 'Owes': 'May utang', 'Customer code:': 'Customer code:',
-  'Share it so they can check their utang.': 'Ibigay ito para makita nila ang utang nila.', 'Phone': 'Numero',
-  'For sending SMS reminders.': 'Para sa pag-text ng paalala.', 'Not allowed': 'Hindi pwede',
+  'Has balance': 'May utang', 'All paid': 'Bayad na', 'Owes': 'May utang', 'Phone': 'Numero',
+  'For sending SMS reminders.': 'Para sa pag-text ng paalala.', 'Not allowed': 'Hindi pwede', 'Couldn’t save. Try again.': 'Hindi na-save. Subukan ulit.',
   'Payment received': 'Bayad na natanggap', 'Payment received by GCash': 'Bayad sa GCash', 'Record payment': 'I-record ang bayad', 'Add utang': 'Magdagdag ng utang',
   'History': 'Kasaysayan', 'Utang amount': 'Halaga ng utang', 'What for? (optional)': 'Para saan? (opsyonal)', 'Delete customer': 'Burahin ang suki',
   'Earlier balance': 'Dating utang', 'No utang records yet.': 'Wala pang record ng utang.', 'Due date': 'Takdang bayad', 'None set': 'Wala pa',
@@ -1804,16 +1811,11 @@ const TL = {
   'Total utang owed': 'Kabuuang utang', 'Stock value at cost': 'Halaga ng stock (puhunan)', 'Best sellers': 'Pinakamabenta', 'Restock soon': 'Kailangang mag-restock',
   'Everything is stocked.': 'Kumpleto ang stock.', 'No sales in this period.': 'Walang benta sa panahong ito.', 'Add cost prices in Stock to see profit.': 'Ilagay ang puhunan sa Stock para makita ang tubo.',
   'Store settings': 'Settings ng tindahan', 'Store name': 'Pangalan ng tindahan', 'Shown at the top of the app for everyone in your store.': 'Makikita sa itaas ng app ng lahat ng kasama mo sa tindahan.', 'Save': 'I-save',
-  'Connection': 'Koneksyon', 'Online': 'Online', 'Changes waiting to sync': 'Naghihintay i-sync', 'Sync now': 'I-sync ngayon', 'Save backup file': 'Mag-save ng backup',
+  'Connection': 'Koneksyon', 'Online': 'Online', 'Changes waiting to sync': 'Naghihintay i-sync', 'Save backup file': 'Mag-save ng backup',
   'Restore from a backup file': 'I-restore mula sa backup', 'Account': 'Account', 'Log out': 'Mag-logout', 'Demo': 'Demo', 'Load sample store': 'Mag-load ng sample na tindahan',
   'Reset store': 'I-reset ang tindahan', 'Language': 'Wika',
-  'Log in': 'Mag-login', 'Create account': 'Gumawa ng account', 'I own a store': 'May tindahan ako', 'I’m a customer': 'Suki ako', 'Your name': 'Pangalan mo',
-  'Mobile number': 'Mobile number', 'Send code': 'Ipadala ang code', 'Enter the code': 'Ilagay ang code', 'Change number': 'Palitan ang numero', 'Send a new code': 'Bagong code',
-  'Accounts on this phone:': 'Mga account sa phone na ito:', 'Sign up as one of your customers:': 'Mag-sign up bilang isa sa mga suki mo:',
   'Sales, stock and utang for your sari-sari store': 'Benta, stock at utang ng iyong sari-sari store',
-  'My utang': 'Utang ko', 'Store items': 'Paninda', 'Add': 'Idagdag', 'Have a code from a store?': 'May code ka galing sa tindahan?', 'Add a code from another store': 'Magdagdag ng code mula sa ibang tindahan',
-  'Each store gives its own code. Add them all to see your total.': 'Bawat tindahan ay may sariling code. Idagdag lahat para makita ang kabuuan.',
-  'With balance': 'May utang', 'Remove': 'Alisin', 'Delete': 'Burahin', 'Keep': 'Huwag', 'Sale voided': 'Na-void ang benta', 'Product saved': 'Na-save ang produkto',
+  'Add': 'Idagdag', 'Remove': 'Alisin', 'Delete': 'Burahin', 'Keep': 'Huwag', 'Sale voided': 'Na-void ang benta', 'Product saved': 'Na-save ang produkto',
   'Sample store loaded': 'Na-load ang sample na tindahan', 'Store reset': 'Na-reset ang tindahan', 'Enter an amount': 'Maglagay ng halaga', 'Phone saved': 'Na-save ang numero',
   'Showing sales from the last 30 days.': 'Benta sa nakaraang 30 araw.', 'Cash': 'Cash',
   'Connect to the internet to sign in the first time.': 'Kumonekta sa internet para makapag-sign in sa unang beses.',
@@ -1845,7 +1847,7 @@ const TL = {
 };
 const TL_RULES = [
   [/^(\d+) left$/, '$1 na lang'], [/^(\d+) sold$/, '$1 ang nabenta'], [/^Owes (.+)$/, 'May utang na $1'], [/^Total (₱.+)$/, 'Kabuuan $1'],
-  [/^No more stock for (.+)$/, 'Wala nang stock ng $1'], [/^Welcome, (.+)!$/, 'Maligayang pagdating, $1!'], [/^Delete (.+)\?$/, 'Burahin ang $1?'],
+  [/^No more stock for (.+)$/, 'Wala nang stock ng $1'], [/^Delete (.+)\?$/, 'Burahin ang $1?'],
   [/^Payment saved, (.+)$/, 'Na-save ang bayad, $1'], [/^GCash payment saved, (.+)$/, 'Na-save ang bayad sa GCash, $1'], [/^Added (.+) utang$/, 'Nadagdag ang $1 na utang'],
   [/^Offline, (\d+) waiting$/, 'Offline, $1 naghihintay'], [/^Syncing (\d+)…$/, 'Nagsi-sync ng $1…'], [/^Logged in as (.+)\.$/, 'Naka-login bilang $1.'],
   [/^(\d+) changes haven’t synced yet\. Log out anyway\?$/, 'May $1 pagbabago na hindi pa naka-sync. Mag-logout pa rin?'], [/^Check (.+) for the sign-in link\.$/, 'Tingnan ang $1 para sa sign-in link.'],

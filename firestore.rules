@@ -75,6 +75,7 @@ service cloud.firestore {
             ||
             // helper: valid, unused, unexpired invite for this store, marked used in this batch
             (request.resource.data.role == 'helper'
+              && exists(/databases/$(database)/documents/stores/$(sid))
               && get(/databases/$(database)/documents/invites/$(request.resource.data.invite)).data.store == sid
               && get(/databases/$(database)/documents/invites/$(request.resource.data.invite)).data.used == null
               && get(/databases/$(database)/documents/invites/$(request.resource.data.invite)).data.expires > request.time.toMillis()
