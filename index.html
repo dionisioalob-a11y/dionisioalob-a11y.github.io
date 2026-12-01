@@ -853,8 +853,9 @@ if (!LOCAL && location.protocol !== 'capacitor:' && !SITE_KEY.startsWith('REPLAC
 // iPhone app: App Attest tokens from the native plugin, handed to the JS SDK. Off until SETUP.md is done.
 if (NATIVE && !CONFIG.apiKey.startsWith('REPLACE')){
   const AC = Capacitor.Plugins.FirebaseAppCheck;
-  AC.initialize({isTokenAutoRefreshEnabled: true}).catch(e => console.error(e));
-  firebase.appCheck().activate(new firebase.appCheck.CustomProvider({getToken: () => AC.getToken().then(r => ({token: r.token, expireTimeMillis: r.expireTimeMillis}))}), true);
+  const ready = AC.initialize({isTokenAutoRefreshEnabled: true}); // getToken waits for it, so cold-start calls carry a token
+  ready.catch(e => console.error(e));
+  firebase.appCheck().activate(new firebase.appCheck.CustomProvider({getToken: () => ready.then(() => AC.getToken()).then(r => ({token: r.token, expireTimeMillis: r.expireTimeMillis}))}), true);
 }
 const auth = firebase.auth(), fs = firebase.firestore();
 if (LOCAL){ auth.useEmulator('http://localhost:9099'); fs.useEmulator('localhost', 8080); }
