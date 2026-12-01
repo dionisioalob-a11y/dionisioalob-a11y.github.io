@@ -1006,16 +1006,22 @@ function loadSample(){
   customers[2].due = dueOptions()[1][1];
   putAll({products, customers, entries, sales}).catch(fail);
 }
-// Deletes every record (not members). Offline, get() falls back to the cache.
+// Deletes every record (not members). Reads from the server only: the cache holds just 30 days of sales,
+// so a cache-only read would leave older sales behind. Throws a user error before deleting anything if unreachable.
+const NO_SERVER = 'Couldn’t reach the server, so nothing was deleted. Try again when you’re online.';
 async function resetAll(){
-  const qs = await Promise.all(STORE_COLS.map(n => col(n).get()));
+  let qs;
+  try { qs = await Promise.all(STORE_COLS.map(n => col(n).get({source: 'server'}))); } catch (e) { console.error(e); throw userErr(NO_SERVER); }
   S.cart = {}; S.disc = 0; emit();
   return commitOps(qs.flatMap(q => q.docs.map(d => [d.ref, null])));
 }
 /* ---------- Backup ---------- */
+// Server read only, for the same reason: a cached read would silently drop sales older than 30 days.
 async function snapshot(){
-  const sales = docsOf(await col('sales').get()), custs = Object.values(S.custs);
-  return backup3({storeName: S.storeName, products: Object.values(S.products), customers: custs.map(({entries, ...c}) => c), entries: custs.flatMap(c => c.entries), sales});
+  let q;
+  try { q = await col('sales').get({source: 'server'}); } catch (e) { console.error(e); throw userErr('Connect to the internet to save a backup'); }
+  const custs = Object.values(S.custs);
+  return backup3({storeName: S.storeName, products: Object.values(S.products), customers: custs.map(({entries, ...c}) => c), entries: custs.flatMap(c => c.entries), sales: docsOf(q)});
 }
 // Throws on a file that isn't tindahan-3. Writes are queued, not awaited, so restore works offline.
 function restoreData(d){
@@ -1032,25 +1038,50 @@ function addHelper(){
   return code;
 }
 const removeMember = uid => ref('members/' + uid).delete().catch(fail);
-const STALE = 'For your safety, log out and sign in again, then tap Delete my account.';
+// Fresh sign-in for account deletion. Google/Apple: popup, returns true. Email: sends a link and returns false;
+// opening the link signs in fresh, and the user taps Delete my account again (it resumes where it stopped).
+async function reauth(){
+  const u = auth.currentUser, pid = (u.providerData[0] || {}).providerId;
+  if (pid === 'google.com' || pid === 'apple.com'){
+    await u.reauthenticateWithPopup(pid === 'google.com' ? new firebase.auth.GoogleAuthProvider() : new firebase.auth.OAuthProvider('apple.com'));
+    return true;
+  }
+  await auth.sendSignInLinkToEmail(u.email, {url: location.origin + location.pathname, handleCodeInApp: true});
+  try { localStorage.setItem(EMAIL_KEY, u.email); } catch (e) {}
+  notify('We sent a sign-in link to ' + u.email + '. Open it, then tap Delete my account again.');
+  return false;
+}
+const deleteIfThere = async r => { if ((await r.get({source: 'server'})).exists) await r.delete(); };
+// Resumable: every step checks the server first, so a retry (also from the no-store screen) continues where it stopped.
 async function deleteAccount(){
   if (!navigator.onLine) return notify('Connect to the internet to delete your account.');
-  // Firebase refuses to delete a sign-in older than 5 minutes; check before any record is deleted.
-  if (Date.now() - Date.parse(auth.currentUser.metadata.lastSignInTime) > 5 * 60000) return notify(STALE);
   removing = true; // our own deletes must not start the "you were removed" flow
   try {
-    if (isOwner()){
-      await resetAll();
-      await commitOps(Object.keys(S.members).filter(id => id !== me.uid).map(id => [ref('members/' + id), null]));
-      // shortcut: unused invites are left to expire (rules forbid listing); add an owner-scoped list rule if this matters
-      await fs.doc('stores/' + sid).delete();
+    // Firebase refuses to delete a sign-in older than 5 minutes; refresh it before any record is deleted.
+    if (Date.now() - Date.parse(auth.currentUser.metadata.lastSignInTime) > 5 * 60000 && !(await reauth())) { removing = false; return; }
+    const uref = fs.doc('users/' + me.uid), u = await uref.get({source: 'server'}), store = u.exists ? u.data().store : null;
+    if (store){
+      sid = store; // same store as the open one; on the no-store screen nothing else uses sid
+      const mref = ref('members/' + me.uid), m = await mref.get({source: 'server'});
+      if (m.exists && m.data().role === 'owner' && (await fs.doc('stores/' + sid).get({source: 'server'})).exists){
+        await resetAll();
+        const ms = await col('members').get({source: 'server'});
+        await commitOps(ms.docs.filter(d => d.id !== me.uid).map(d => [d.ref, null]));
+        // shortcut: unused invites are left to expire (rules forbid listing); add an owner-scoped list rule if this matters
+        await fs.doc('stores/' + sid).delete();
+      }
+      if (m.exists) await mref.delete(); // owner: the rules allow it only once the store doc is gone
     }
-    await ref('members/' + me.uid).delete(); // owner: the rules allow it only once the store doc is gone
-    await fs.doc('users/' + me.uid).delete(); // allowed only once the member doc is gone
-    await auth.currentUser.delete();
+    await deleteIfThere(uref); // allowed only once the member doc is gone
+    try { await auth.currentUser.delete(); }
+    catch (e) {
+      if (!e || e.code !== 'auth/requires-recent-login') throw e;
+      if (!(await reauth())) { removing = false; return; }
+      await auth.currentUser.delete();
+    }
   } catch (e) {
     removing = false; console.error(e);
-    return notify(e && e.code === 'auth/requires-recent-login' ? STALE : 'Couldn’t delete your account. Try again.');
+    return notify(e && e.user ? e.message : 'Couldn’t delete your account. Try again.');
   }
   stopListeners();
   try { await fs.terminate(); await fs.clearPersistence(); } catch (e) { console.error(e); }
@@ -1518,7 +1549,8 @@ function RemindSheet({id, open, msg}){
 function SettingsSheet({open, close, msg}){
   const [name, setName] = useState(S.storeName);
   const saveBackup = async () => {
-    const json = JSON.stringify(await snapshot(), null, 1), filename = 'tindahan-backup-' + dayKey() + '.json';
+    let snap; try { snap = await snapshot(); } catch (e) { return msg(e.user ? e.message : 'Connect to the internet to save a backup'); }
+    const json = JSON.stringify(snap, null, 1), filename = 'tindahan-backup-' + dayKey() + '.json';
     try {
       const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([json], {type: 'application/json'})); a.download = filename;
       document.body.appendChild(a); a.click(); a.remove(); msg('Backup saved to Downloads'); return;
@@ -1567,7 +1599,7 @@ function SettingsSheet({open, close, msg}){
     <div class="btnrow" style=${{marginTop: 0}}>
       <${Popconfirm} title="Load the sample store?" description="Adds 12 products, 3 customers and a week of sales." okText="Load" cancelText="Cancel" onConfirm=${() => { loadSample(); close(); msg('Sample store loaded'); }}>
         <${Button} size="large">Load sample store<//><//>
-      <${Popconfirm} title="Delete everything?" description="All products, customers, utang and sales are removed. This can’t be undone." okText="Delete everything" cancelText="Keep" okButtonProps=${{danger: true}} onConfirm=${() => { resetAll().catch(fail); close(); msg('Store reset'); }}>
+      <${Popconfirm} title="Delete everything?" description="All products, customers, utang and sales are removed. This can’t be undone." okText="Delete everything" cancelText="Keep" okButtonProps=${{danger: true}} onConfirm=${() => resetAll().then(() => { close(); msg('Store reset'); }, e => e.user ? msg(e.message) : fail(e))}>
         <${Button} size="large" danger>Reset store<//><//>
     </div></div>` : null}
     <div style=${{marginTop: 24}}>
@@ -1705,6 +1737,9 @@ function NoStoreScreen(){
     <//>
     <p class="note">${'Logged in as ' + (me.email || me.name || '') + '.'}</p>
     <div style=${{display: 'flex', justifyContent: 'center'}}><${Button} type="link" onClick=${logout}>Log out<//></div>
+    <div style=${{display: 'flex', justifyContent: 'center'}}>
+      <${Popconfirm} title="Delete your account?" description="Your sign-in is removed. This can’t be undone." okText="Delete my account" cancelText="Cancel" okButtonProps=${{danger: true}} onConfirm=${deleteAccount}>
+        <${Button} type="link" danger>Delete my account<//><//></div>
   <//>`;
 }
 
@@ -1777,7 +1812,9 @@ const TL = {
   'Save a backup file first. Every record is deleted and your helpers lose access. This can’t be undone.': 'Mag-save muna ng backup. Mabubura ang lahat ng record at mawawalan ng access ang mga katulong mo. Hindi na ito maibabalik.',
   'You leave this store and your sign-in is removed. This can’t be undone.': 'Aalis ka sa tindahang ito at mabubura ang sign-in mo. Hindi na ito maibabalik.',
   'Connect to the internet to delete your account.': 'Kumonekta sa internet para mabura ang account mo.',
-  'For your safety, log out and sign in again, then tap Delete my account.': 'Para sa seguridad mo, mag-logout at mag-sign in ulit, tapos pindutin ang Burahin ang account ko.',
+  'Connect to the internet to save a backup': 'Kumonekta sa internet para makapag-save ng backup',
+  'Couldn’t reach the server, so nothing was deleted. Try again when you’re online.': 'Hindi maabot ang server, kaya walang nabura. Subukan ulit kapag may internet.',
+  'Your sign-in is removed. This can’t be undone.': 'Mabubura ang sign-in mo. Hindi na ito maibabalik.',
   'Couldn’t delete your account. Try again.': 'Hindi nabura ang account mo. Subukan ulit.',
   'Every change is saved on this phone first, so you can keep selling without internet. Changes upload when you’re back online.': 'Bawat pagbabago ay naka-save muna sa phone na ito, kaya pwedeng magbenta kahit walang internet. Maa-upload ito pagbalik ng internet.'
 };
@@ -1787,7 +1824,8 @@ const TL_RULES = [
   [/^Payment saved, (.+)$/, 'Na-save ang bayad, $1'], [/^GCash payment saved, (.+)$/, 'Na-save ang bayad sa GCash, $1'], [/^Added (.+) utang$/, 'Nadagdag ang $1 na utang'],
   [/^Offline, (\d+) waiting$/, 'Offline, $1 naghihintay'], [/^Syncing (\d+)…$/, 'Nagsi-sync ng $1…'], [/^Logged in as (.+)\.$/, 'Naka-login bilang $1.'],
   [/^(\d+) changes haven’t synced yet\. Log out anyway\?$/, 'May $1 pagbabago na hindi pa naka-sync. Mag-logout pa rin?'], [/^Check (.+) for the sign-in link\.$/, 'Tingnan ang $1 para sa sign-in link.'],
-  [/^You were removed from (.+)\. (\d+) changes were not saved\.$/, 'Inalis ka na sa $1. $2 pagbabago ang hindi na-save.'], [/^(.+) each$/, '$1 kada piraso'], [/^(.+) for (\d+) pcs$/, '$1 para sa $2 piraso'], [/^Sold by (.+)$/, 'Ibinenta ni $1']
+  [/^You were removed from (.+)\. (\d+) changes were not saved\.$/, 'Inalis ka na sa $1. $2 pagbabago ang hindi na-save.'], [/^(.+) each$/, '$1 kada piraso'], [/^(.+) for (\d+) pcs$/, '$1 para sa $2 piraso'], [/^Sold by (.+)$/, 'Ibinenta ni $1'],
+  [/^We sent a sign-in link to (.+)\. Open it, then tap Delete my account again\.$/, 'Nagpadala kami ng sign-in link sa $1. Buksan ito, tapos pindutin ulit ang Burahin ang account ko.']
 ];
 let LANG = (() => { try { return localStorage.getItem('tindahan-lang') || 'tl'; } catch (e) { return 'tl'; } })();
 function translate(src){
