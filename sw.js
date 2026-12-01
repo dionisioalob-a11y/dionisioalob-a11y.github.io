@@ -1,5 +1,6 @@
 // Tindahan offline support: keeps the app files on the phone so it opens without internet.
 const CACHE = 'tindahan-v2';
+// Must match the firebase-*-compat.js <script src> versions in index.html.
 const SDK = ['app', 'auth', 'firestore', 'app-check'].map(n => `https://www.gstatic.com/firebasejs/10.14.1/firebase-${n}-compat.js`);
 const FILES = ['./', './index.html', './privacy.html', './manifest.json', './icon-192.png', './icon-512.png', './icon-maskable-512.png', ...SDK];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });
@@ -16,6 +17,6 @@ self.addEventListener('fetch', e => {
     e.respondWith(caches.match(req).then(r => r || update.catch(() => caches.match('./index.html'))));
   } else if (url.hostname.endsWith('fonts.googleapis.com') || url.hostname.endsWith('fonts.gstatic.com') || url.href.startsWith('https://www.gstatic.com/firebasejs/')){
     // Fonts and Firebase SDK: saved after the first load.
-    e.respondWith(caches.match(req).then(r => r || fetch(req).then(res => { const copy = res.clone(); caches.open(CACHE).then(c => c.put(req, copy)); return res; })));
+    e.respondWith(caches.match(req).then(r => r || fetch(req).then(res => { if (res.ok || res.type === 'opaque'){ const copy = res.clone(); caches.open(CACHE).then(c => c.put(req, copy)); } return res; })));
   }
 });

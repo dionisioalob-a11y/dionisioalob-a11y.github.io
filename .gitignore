@@ -5,3 +5,4 @@ android/build/
 *.keystore
 firestore-debug.log
 www/
+ios/App/App/GoogleService-Info.plist
