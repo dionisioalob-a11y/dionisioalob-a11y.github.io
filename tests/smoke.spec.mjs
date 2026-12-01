@@ -155,6 +155,20 @@ test('helper joins with a code, sells, and cannot void, edit or see costs', asyn
   await h.locator('.ant-drawer-open').getByRole('button', {name: 'New sale'}).click();
   await expect.poll(() => peso(page.locator('.htotal')), {timeout: 20_000}).toBe(ownerToday0 + 10);
 
+  // Helper sells on utang; the owner sees the customer's balance rise (entry and balance written in one batch).
+  await page.evaluate(() => { location.hash = 'utang'; });
+  const row = page.locator('.list-card .ant-list-item', {hasText: 'Mang Jun'});
+  const owed0 = await peso(row.locator('.amt'));
+  await h.locator('.tile', {hasText: 'Rice'}).first().click();
+  await h.locator('.cartbtn').click();
+  await h.locator('.ant-drawer-open .ant-segmented-item', {hasText: 'Utang'}).click();
+  await h.getByRole('button', {name: 'Choose customer'}).click();
+  await h.locator('.ant-drawer-open .ant-list-item', {hasText: 'Mang Jun'}).click();
+  await expect(h.locator('.ant-drawer-open .ant-drawer-title')).toHaveText('Sale saved');
+  await h.locator('.ant-drawer-open').getByRole('button', {name: 'New sale'}).click();
+  await expect.poll(() => peso(row.locator('.amt')), {timeout: 20_000}).toBe(owed0 + 58);
+  await expect(h.locator('.pillbtn')).toHaveText('Saved', {timeout: 20_000}); // nothing left waiting on the helper's phone
+
   // Helper limits on screen (the rules enforce them too; see npm run test:rules).
   await h.evaluate(() => { location.hash = 'stock'; });
   await expect(h.getByRole('button', {name: 'Add product'})).toHaveCount(0);
@@ -246,4 +260,43 @@ test('restore refuses a bad backup and says why', async ({page}) => {
   await page.locator('.pillbtn').click();
   await page.setInputFiles('#restore-file', {name: 'bad.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(backup))});
   await expect(page.locator('.ant-message')).toContainText('This backup has 1 problem, so nothing was restored. First: Product "Soap": price must be a number');
+});
+
+test('recording a payment lowers the Utang list balance', async ({page}) => {
+  await newStore(page);
+  await page.evaluate(() => { location.hash = 'utang'; });
+  const row = page.locator('.list-card .ant-list-item', {hasText: 'Aling Nena'});
+  const owed0 = await peso(row.locator('.amt'));
+  expect(owed0).toBeGreaterThan(10);
+  await row.click();
+  const pay = page.locator('.ant-drawer-open .ant-form-item', {hasText: 'Payment received'}).locator('input');
+  await pay.fill('10');
+  await page.locator('.ant-drawer-open').getByRole('button', {name: 'Record payment'}).click();
+  await page.keyboard.press('Escape');
+  await expect.poll(() => peso(row.locator('.amt'))).toBe(owed0 - 10);
+  await expect(page.locator('.pillbtn')).toHaveText('Saved', {timeout: 20_000});
+});
+
+test('opening a customer loads their history', async ({page}) => {
+  await newStore(page);
+  await page.evaluate(() => { location.hash = 'utang'; });
+  await page.locator('.list-card .ant-list-item', {hasText: 'Aling Nena'}).click();
+  const hist = page.locator('.ant-drawer-open .ant-list-sm .ant-list-item');
+  await expect(hist.filter({hasText: 'Earlier balance'})).toHaveCount(1);
+  await expect(hist.filter({hasText: 'Payment received by GCash'})).toHaveCount(1);
+});
+
+test('owner app gives old customers (no bal) a balance from their entries', async ({page}) => {
+  await newStore(page);
+  await page.evaluate(async () => {
+    const db = firebase.firestore(), u = firebase.auth().currentUser, sid = (await db.doc('users/' + u.uid).get()).data().store;
+    const b = db.batch();
+    b.set(db.doc(`stores/${sid}/customers/old`), {name: 'Lola Old', phone: null, due: null, reminded: null});
+    b.set(db.doc(`stores/${sid}/entries/old1`), {cust: 'old', t: 1, type: 'start', amt: 100, note: null, by: u.uid});
+    b.set(db.doc(`stores/${sid}/entries/old2`), {cust: 'old', t: 2, type: 'bayad', amt: 30, note: null, via: 'cash', by: u.uid});
+    await b.commit();
+  });
+  await page.reload();
+  await page.evaluate(() => { location.hash = 'utang'; });
+  await expect.poll(() => peso(page.locator('.list-card .ant-list-item', {hasText: 'Lola Old'}).locator('.amt'))).toBe(70);
 });
