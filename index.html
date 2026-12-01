@@ -1170,11 +1170,22 @@ async function deleteAccount(){
 /* ---------- Session: sign-in, store, live listeners ---------- */
 function setBanner(m){ S.banner = m || ''; emit(); }
 let unsubs = [], removing = false, pend = {}, lost = 0;
-const recount = () => { S.pending = sum(Object.values(pend), n => n) + unacked.size; };
+// S.pending counts every unsynced write (one sale = sale + stock writes); S.pendingSales is what people mean by "waiting".
+const recount = () => { S.pending = sum(Object.values(pend), n => n) + unacked.size; S.pendingSales = pend.sales || 0; };
+// The sale being rung up is kept on this phone, so closing or reloading the app mid-sale doesn't lose it.
+const cartKey = () => sid && me ? `tindahan-cart-${me.uid}-${sid}` : null;
+let savedCart = '';
+listeners.add(() => {
+  const k = cartKey(); if (!k) return;
+  const v = JSON.stringify({cart: S.cart, disc: S.disc}); if (v === savedCart) return; savedCart = v;
+  try { localStorage.setItem(k, v); } catch (e) {}
+});
+const forgetCart = () => { try { const k = cartKey(); if (k) localStorage.removeItem(k); } catch (e) {} };
 // Also clears the last store's records, so the next session never sees or writes them.
 function stopListeners(){
   unsubs.forEach(u => u()); unsubs = []; pend = {}; lost = 0; unacked.clear();
-  Object.assign(S, {products: {}, days: {}, custs: {}, members: {}, storeName: 'Tindahan', pending: 0, cart: {}, disc: 0});
+  Object.assign(S, {products: {}, days: {}, custs: {}, members: {}, storeName: 'Tindahan', pending: 0, pendingSales: 0, cart: {}, disc: 0});
+  savedCart = '';
 }
 // Denied reads mean removal only if the server says our member doc is gone; otherwise keep the cache (unsynced sales).
 let checking = false;
@@ -1192,7 +1203,9 @@ const byId = q => Object.fromEntries(docsOf(q).map(x => [x.id, x]));
 const since30 = () => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - 30); return d.getTime(); };
 function openStore(s){
   stopListeners();
-  sid = s; S.mode = 'store'; S.banner = ''; emit();
+  sid = s; S.mode = 'store'; S.banner = '';
+  try { const c = JSON.parse(localStorage.getItem(cartKey()) || 'null'); if (c && c.cart && typeof c.cart === 'object'){ S.cart = c.cart; S.disc = +c.disc || 0; } } catch (e) {}
+  emit();
   let customers = [], entries = [];
   const on = (q, key, f) => unsubs.push(q.onSnapshot({includeMetadataChanges: true}, snap => {
     if (key) pend[key] = snap.docs ? snap.docs.filter(d => d.metadata.hasPendingWrites).length : +snap.metadata.hasPendingWrites;
@@ -1215,7 +1228,7 @@ function openStore(s){
 async function removed(){
   if (removing) return; removing = true;
   const text = `You were removed from ${S.storeName}. ${S.pending + lost} changes were not saved.`;
-  stopListeners(); notify(text);
+  forgetCart(); stopListeners(); notify(text);
   try { sessionStorage.setItem('tindahan-removed', text); } catch (e) {}
   // Allowed by the rules only once the member doc is gone. Don't wait forever when offline: the next open retries.
   try { await Promise.race([fs.doc('users/' + me.uid).set({store: null}), delay(5000)]); } catch (e) { console.error(e); }
@@ -1255,7 +1268,7 @@ async function joinStore(input){
 }
 // Signing out wipes this phone's copy of the store (spec: a removed helper keeps cached records until sign-out).
 async function logout(){
-  stopListeners();
+  forgetCart(); stopListeners();
   try { await auth.signOut(); await fs.terminate(); await fs.clearPersistence(); } catch (e) { console.error(e); }
   location.reload();
 }
@@ -1689,7 +1702,7 @@ function SettingsSheet({open, close, msg}){
     <div class="btnrow"><${Button} size="large" icon=${html`<${PlusOutlined} />`} onClick=${() => setCode(addHelper())}>Add helper<//></div>
     <div class="stats" style=${{marginTop: 16}}>
       <${Stat} v=${S.online ? 'Online' : 'Offline'} l="Connection" />
-      <${Stat} v=${S.pending} l="Changes waiting to sync" />
+      <${Stat} v=${S.pendingSales ? S.pendingSales + ' sale' + (S.pendingSales > 1 ? 's' : '') : S.pending ? 'Some changes' : 'Nothing'} l="Waiting to sync" />
     </div>
     <p class="muted" style=${{marginTop: 0}}>Every change is saved on this phone first, so you can keep selling without internet. Changes upload when you’re back online.</p>
     <div class="btnrow"><${Button} size="large" type="primary" onClick=${saveBackup}>Save backup file<//></div>
@@ -1703,7 +1716,7 @@ function SettingsSheet({open, close, msg}){
     <${LangSwitch} />
     <div class="sub-title">Account</div>
     <p class="muted" style=${{marginTop: 0}}>${'Logged in as ' + [...new Set([me.name, me.email].filter(Boolean))].join(', ') + '.'}</p>
-    <${Popconfirm} disabled=${!S.pending} title=${S.pending + ' changes haven’t synced yet. Log out anyway?'} okText="Log out" cancelText="Cancel" okButtonProps=${{danger: true}} onConfirm=${() => { close(); logout(); }}>
+    <${Popconfirm} disabled=${!S.pending} title="Some changes haven’t synced yet. Log out anyway?" okText="Log out" cancelText="Cancel" okButtonProps=${{danger: true}} onConfirm=${() => { close(); logout(); }}>
       <${Button} size="large" block onClick=${S.pending ? undefined : () => { close(); logout(); }}>Log out<//><//>
     ${canSee('manage') ? html`<div><div class="sub-title">Demo</div>
     <div class="btnrow" style=${{marginTop: 0}}>
@@ -1742,7 +1755,8 @@ function OwnerApp(){
   const open = s => setSheet({...s, key: newId()});
   const close = () => setSheet(null);
   const n = sum(cartLines(), l => l.qty);
-  const status = S.pending ? (S.online ? `Syncing ${S.pending}…` : `Offline, ${S.pending} waiting`) : 'Saved';
+  const ns = S.pendingSales, sales = ns + ' sale' + (ns > 1 ? 's' : '');
+  const status = !S.pending ? 'Saved' : S.online ? (ns ? `Syncing ${sales}…` : 'Syncing…') : (ns ? `Offline, ${sales} waiting` : 'Offline, changes waiting');
 
   // On wide screens the sale is docked beside the products, so a cart panel never opens (e.g. Back from "Who is taking utang?").
   const shown = wide && sheet && sheet.kind === 'cart' ? null : sheet;
@@ -1910,7 +1924,7 @@ const TL = {
   'Total utang owed': 'Kabuuang utang', 'Stock value at cost': 'Halaga ng stock (puhunan)', 'Best sellers': 'Pinakamabenta', 'Restock soon': 'Kailangang mag-restock',
   'Everything is stocked.': 'Kumpleto ang stock.', 'No sales in this period.': 'Walang benta sa panahong ito.', 'Add cost prices in Stock to see profit.': 'Ilagay ang puhunan sa Stock para makita ang tubo.',
   'Store settings': 'Settings ng tindahan', 'Store name': 'Pangalan ng tindahan', 'Shown at the top of the app for everyone in your store.': 'Makikita sa itaas ng app ng lahat ng kasama mo sa tindahan.', 'Save': 'I-save',
-  'Connection': 'Koneksyon', 'Online': 'Online', 'Changes waiting to sync': 'Naghihintay i-sync', 'Save backup file': 'Mag-save ng backup',
+  'Connection': 'Koneksyon', 'Online': 'Online', 'Waiting to sync': 'Naghihintay i-sync', 'Some changes': 'May pagbabago', 'Nothing': 'Wala', 'Syncing…': 'Nagsi-sync…', 'Offline, changes waiting': 'Offline, may naghihintay', 'Some changes haven’t synced yet. Log out anyway?': 'May pagbabagong hindi pa naka-sync. Mag-logout pa rin?', 'Save backup file': 'Mag-save ng backup',
   'Restore from a backup file': 'I-restore mula sa backup', 'Account': 'Account', 'Log out': 'Mag-logout', 'Demo': 'Demo', 'Load sample store': 'Mag-load ng sample na tindahan',
   'Reset store': 'I-reset ang tindahan', 'Language': 'Wika',
   'Sales, stock and utang for your sari-sari store': 'Benta, stock at utang ng iyong sari-sari store',
@@ -1948,8 +1962,8 @@ const TL_RULES = [
   [/^(\d+) left$/, '$1 na lang'], [/^(\d+) sold$/, '$1 ang nabenta'], [/^Owes (.+)$/, 'May utang na $1'], [/^Total (₱.+)$/, 'Kabuuan $1'],
   [/^No more stock for (.+)$/, 'Wala nang stock ng $1'], [/^Delete (.+)\?$/, 'Burahin ang $1?'],
   [/^Payment saved, (.+)$/, 'Na-save ang bayad, $1'], [/^GCash payment saved, (.+)$/, 'Na-save ang bayad sa GCash, $1'], [/^Added (.+) utang$/, 'Nadagdag ang $1 na utang'],
-  [/^Offline, (\d+) waiting$/, 'Offline, $1 naghihintay'], [/^Syncing (\d+)…$/, 'Nagsi-sync ng $1…'], [/^Logged in as (.+)\.$/, 'Naka-login bilang $1.'],
-  [/^(\d+) changes haven’t synced yet\. Log out anyway\?$/, 'May $1 pagbabago na hindi pa naka-sync. Mag-logout pa rin?'], [/^Check (.+) for the sign-in link\.$/, 'Tingnan ang $1 para sa sign-in link.'],
+  [/^Offline, (\d+) sales? waiting$/, 'Offline, $1 benta ang naghihintay'], [/^Syncing (\d+) sales?…$/, 'Nagsi-sync ng $1 benta…'], [/^(\d+) sales?$/, '$1 benta'], [/^Logged in as (.+)\.$/, 'Naka-login bilang $1.'],
+[/^Check (.+) for the sign-in link\.$/, 'Tingnan ang $1 para sa sign-in link.'],
   [/^You were removed from (.+)\. (\d+) changes were not saved\.$/, 'Inalis ka na sa $1. $2 pagbabago ang hindi na-save.'], [/^(.+) each$/, '$1 kada piraso'], [/^(.+) for (\d+) pcs$/, '$1 para sa $2 piraso'], [/^Sold by (.+)$/, 'Ibinenta ni $1'],
   [/^We sent a sign-in link to (.+)\. Open it, then tap Delete my account again\.$/, 'Nagpadala kami ng sign-in link sa $1. Buksan ito, tapos pindutin ulit ang Burahin ang account ko.']
 ];
