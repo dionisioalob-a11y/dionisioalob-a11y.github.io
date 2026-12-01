@@ -94,6 +94,11 @@ test('laptop: nav rail, docked sale, receipt on the right, Escape closes it', as
   await page.keyboard.press('Escape');
   await expect(page.locator('.ant-drawer-open')).toHaveCount(0);
   await expect(page.locator('.dock')).toContainText('Nothing in this sale yet.');
+  // Settings and sync status sit at the bottom of the rail, not in the top bar.
+  await expect(page.locator('.pillbtn')).toHaveCount(0);
+  await expect(page.locator('.railset .syncstat')).toHaveText('Saved');
+  await page.locator('.railset').click();
+  await expect(page.locator('.ant-drawer-open .ant-drawer-title')).toHaveText('Store settings');
 });
 
 test('phone: Escape closes the receipt that replaced the cart panel', async ({page}) => {
