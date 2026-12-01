@@ -1058,21 +1058,36 @@ const A = {
     // Separate writes, not a batch: a product deleted meanwhile must not cost the sale.
     col('sales').doc(id).set(sale).catch(fail);
     L.forEach(l => ref('products/' + l.pid).update({stock: inc(-l.qty * (l.per || 1))}).catch(fail));
-    if (type === 'utang') col('entries').add({cust: custId, t: sale.t, type: 'utang', amt: sale.total, note: summary(L).slice(0, 200), sale: id, by: me.uid}).catch(fail);
+    // The utang entry takes the sale's ID, so a void deletes it without a query. Entry and balance: one batch.
+    if (type === 'utang'){
+      const b = fs.batch();
+      b.set(ref('entries/' + id), {cust: custId, t: sale.t, type: 'utang', amt: sale.total, note: summary(L).slice(0, 200), sale: id, by: me.uid});
+      b.update(ref('customers/' + custId), {bal: inc(sale.total), lastEntry: id});
+      b.commit().catch(fail);
+    }
     S.cart = {}; S.disc = 0; emit();
     return {id, ...sale};
   },
-  voidSale(id){
+  async voidSale(id){
     const f = findSale(id); if (!f || f.s.voided) return;
-    const s = f.s, b = fs.batch();
-    // One batch: if the void is refused, the stock and utang changes are refused with it.
-    b.update(ref('sales/' + id), {voided: true, vt: Date.now()});
-    (s.items || []).forEach(i => { if (i.pid && S.products[i.pid]) b.update(ref('products/' + i.pid), {stock: inc(i.qty * (i.per || 1))}); });
-    if (s.pay === 'utang' && S.custs[s.cust]) S.custs[s.cust].entries.filter(e => e.sale === id).forEach(e => b.delete(ref('entries/' + e.id)));
-    b.commit().catch(fail);
+    const s = f.s, vt = Date.now();
     // Sales older than today aren't live: update the loaded copy so the list shows the void at once.
-    const old = recent && recent.find(x => x.id === id); if (old){ old.voided = true; old.vt = Date.now(); rebuildDays(); emit(); }
+    const old = recent && recent.find(x => x.id === id); if (old){ old.voided = true; old.vt = vt; rebuildDays(); emit(); }
     notify('Sale voided');
+    // The utang entry is entries/{saleId}; older sales' entries have random IDs, found by query (cache when offline).
+    let es = [];
+    if (s.pay === 'utang' && S.custs[s.cust]) try { es = docsOf(await col('entries').where('sale', '==', id).get()); } catch (e) { console.error(e); }
+    const b = fs.batch();
+    // One batch: if the void is refused, the stock and utang changes are refused with it.
+    b.update(ref('sales/' + id), {voided: true, vt});
+    (s.items || []).forEach(i => { if (i.pid && S.products[i.pid]) b.update(ref('products/' + i.pid), {stock: inc(i.qty * (i.per || 1))}); });
+    if (s.pay === 'utang' && S.custs[s.cust]){
+      const ids = [...new Set([id, ...es.map(e => e.id)])];
+      ids.forEach(x => b.delete(ref('entries/' + x)));
+      b.update(ref('customers/' + s.cust), {bal: inc(-(es.length ? r2(sum(es, e => e.amt)) : s.total))});
+      dropEntries(ids);
+    }
+    b.commit().catch(fail);
   },
   saveProduct(p){ const {id, ...d} = p; ref('products/' + id).set(d, {merge: true}).catch(fail); },
   adj(id, d){ const p = S.products[id]; if (!p || (d < 0 && (+p.stock || 0) <= 0)) return; ref('products/' + id).update({stock: inc(d)}).catch(fail); },
@@ -1080,26 +1095,36 @@ const A = {
   addCust({name, phone, start}){
     const ex = Object.values(S.custs).find(c => c.name.toLowerCase() === name.toLowerCase());
     if (ex) return ex.id;
-    const c = col('customers').doc(), b = fs.batch();
-    b.set(c, {name, phone: normPhone(phone)});
-    if (start > 0) b.set(col('entries').doc(), {cust: c.id, t: Date.now(), type: 'start', amt: r2(start), note: 'Earlier balance', by: me.uid});
+    const c = col('customers').doc(), e = start > 0 ? col('entries').doc() : null, b = fs.batch();
+    b.set(c, {name, phone: normPhone(phone), due: null, reminded: null, bal: e ? r2(start) : 0, lastEntry: e ? e.id : null});
+    if (e) b.set(e, {cust: c.id, t: Date.now(), type: 'start', amt: r2(start), note: 'Earlier balance', by: me.uid});
     b.commit().catch(fail);
     return c.id;
   },
   addEntry(id, type, amt, note, via){
-    col('entries').add({cust: id, t: Date.now(), type, amt: r2(amt), note: note || null, via: via || null, by: me.uid}).catch(fail);
-    const c = S.custs[id];
-    if (type === 'bayad' && c && c.due && balance(c) - amt <= 0) A.setDue(id, null);
+    const e = col('entries').doc(), c = S.custs[id], b = fs.batch(), d = balDelta({type, amt: r2(amt)});
+    b.set(e, {cust: id, t: Date.now(), type, amt: r2(amt), note: note || null, via: via || null, by: me.uid});
+    const upd = {bal: inc(d), lastEntry: e.id};
+    if (type === 'bayad' && c && c.due && custBal(c) + d <= 0) upd.due = null;
+    b.update(ref('customers/' + id), upd);
+    b.commit().catch(fail);
   },
   setDue(id, due){ ref('customers/' + id).update({due: due || null}).catch(fail); },
   reminded(id){ ref('customers/' + id).update({reminded: Date.now()}).catch(fail); },
   setPhone(id, phone){ ref('customers/' + id).update({phone: phone || null}).catch(fail); },
-  delEntry(id, eid){ del(ref('entries/' + eid)).catch(fail); },
-  delCust(id){
+  delEntry(id, e){
+    const r = ref('entries/' + e.id), b = fs.batch();
+    b.delete(r); b.update(ref('customers/' + id), {bal: inc(-balDelta(e))});
+    track([r.path], b.commit()).catch(fail); dropEntries([e.id]);
+  },
+  async delCust(id){
     const c = S.custs[id]; if (!c) return;
-    chunk(c.entries.map(e => ref('entries/' + e.id))).forEach(refs => { const b = fs.batch(); refs.forEach(r => b.delete(r)); track(refs.map(r => r.path), b.commit()).catch(fail); });
-    del(ref('customers/' + id)).catch(fail);
     notify('Customer deleted');
+    let es = [];
+    try { es = (await col('entries').where('cust', '==', id).get()).docs; } catch (e) { console.error(e); }
+    chunk(es.map(d => d.ref)).forEach(refs => { const b = fs.batch(); refs.forEach(r => b.delete(r)); track(refs.map(r => r.path), b.commit()).catch(fail); });
+    dropEntries(es.map(d => d.id));
+    del(ref('customers/' + id)).catch(fail);
   },
   setStoreName(n){
     n = n.trim() || 'Tindahan'; if (n === S.storeName) return;
@@ -1143,6 +1168,7 @@ function loadSample(){
   const ago = new Date(); ago.setDate(ago.getDate() - 10);
   customers[0].due = dayKey(ago);
   customers[2].due = dueOptions()[1][1];
+  const bals = balancesOf(entries); customers.forEach(c => { c.bal = bals[c.id] || 0; c.lastEntry = null; });
   putAll({products, customers, entries, sales}).catch(fail);
 }
 // Deletes every record (not members). Reads from the server only: the cache holds just 30 days of sales,
@@ -1174,7 +1200,9 @@ async function restoreData(d){
   let anySale;
   try { anySale = !(await col('sales').limit(1).get({source: 'server'})).empty; } catch (e) { console.error(e); throw userErr('Connect to the internet to restore a backup'); }
   if (anySale || Object.keys(S.products).length || Object.keys(S.custs).length) throw userErr('Reset the store first, then restore.');
-  putAll(b).catch(fail);
+  // Balances are recomputed from the backup's entries; the file's bal is not trusted.
+  const bals = balancesOf(b.entries);
+  putAll({...b, customers: b.customers.map(c => ({...c, bal: bals[c.id] || 0, lastEntry: null}))}).catch(fail);
   if (b.storeName) A.setStoreName(b.storeName);
   return {p: b.products.length, c: b.customers.length, s: b.sales.length};
 }
@@ -1257,6 +1285,8 @@ function stopListeners(){
   unsubs.forEach(u => u()); unsubs = []; pend = {}; lost = 0; unacked.clear();
   Object.assign(S, {products: {}, days: {}, custs: {}, members: {}, storeName: 'Tindahan', pending: 0, pendingSales: 0, cart: {}, disc: 0});
   savedCart = ''; oldSales = {}; liveSales = []; recent = null; recentState = 'idle'; monthCache = {};
+  todayEntries = []; recentEntries = null; monthEntries = {}; migrated = false; custServer = false;
+  if (histStop) histStop(); histStop = null;
 }
 // Denied reads mean removal only if the server says our member doc is gone; otherwise keep the cache (unsynced sales).
 let checking = false;
@@ -1274,14 +1304,34 @@ const byId = q => Object.fromEntries(docsOf(q).map(x => [x.id, x]));
 const startOfToday = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); };
 // Sales shown in the app = last 30 days (fetched once, on demand) + today's live listener (wins on conflicts).
 let liveSales = [], recent = null, recentState = 'idle', monthCache = {};
+// Utang entries the same way: today's live listener, the last 30 days and picked months fetched for the Report,
+// and one customer's full history while their panel is open (histStop).
+let todayEntries = [], recentEntries = null, monthEntries = {}, histStop = null;
 const mergeSales = (...lists) => { const m = {}; lists.forEach(l => (l || []).forEach(x => { m[x.id] = x; })); return Object.values(m); };
+// Deleted entries leave the fetched (not live) copies at once.
+const dropEntries = ids => {
+  const keep = l => l.filter(e => !ids.includes(e.id));
+  if (recentEntries) recentEntries = keep(recentEntries);
+  for (const k in monthEntries) monthEntries[k] = keep(monthEntries[k]);
+};
 function rebuildDays(){ S.days = daysFromSales(mergeSales(recent, liveSales)); }
 function loadRecent(){
   if (recent || recentState === 'loading' || !sid) return;
   recentState = 'loading'; emit();
-  col('sales').where('t', '>=', since30()).get()
-    .then(q => { recent = docsOf(q); recentState = 'done'; rebuildDays(); emit(); })
+  Promise.all([col('sales').where('t', '>=', since30()).get(), col('entries').where('t', '>=', since30()).get()])
+    .then(([q, qe]) => { recent = docsOf(q); recentEntries = docsOf(qe); recentState = 'done'; rebuildDays(); emit(); })
     .catch(e => { console.error(e); recentState = 'error'; emit(); });
+}
+// Owner, once per session, after the first server snapshot of customers: give customers without bal one from their entries.
+let migrated = false, custServer = false;
+function migrateBalances(){
+  if (migrated || !custServer || !isOwner()) return;
+  const need = Object.values(S.custs).filter(c => c.bal === undefined);
+  migrated = true; if (!need.length) return;
+  col('entries').get({source: 'server'}).then(q => {
+    const bals = balancesOf(docsOf(q));
+    chunk(need).forEach(part => { const b = fs.batch(); part.forEach(c => b.update(ref('customers/' + c.id), {bal: bals[c.id] || 0, lastEntry: null})); b.commit().catch(fail); });
+  }).catch(e => { console.error(e); migrated = false; });
 }
 const since30 = () => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - 30); return d.getTime(); };
 function openStore(s){
@@ -1289,7 +1339,6 @@ function openStore(s){
   sid = s; S.mode = 'store'; S.banner = '';
   try { const c = JSON.parse(localStorage.getItem(cartKey()) || 'null'); if (c && c.cart && typeof c.cart === 'object'){ S.cart = c.cart; S.disc = +c.disc || 0; } } catch (e) {}
   emit();
-  let customers = [], entries = [];
   const on = (q, key, f) => unsubs.push(q.onSnapshot({includeMetadataChanges: true}, snap => {
     if (key) pend[key] = snap.docs ? snap.docs.filter(d => d.metadata.hasPendingWrites).length : +snap.metadata.hasPendingWrites;
     recount();
@@ -1299,12 +1348,13 @@ function openStore(s){
     else { console.error(e); setBanner('Couldn’t load some records. Reopen the page to try again.'); }
   }));
   // Own member doc: its pending state is already counted by the members listener.
-  on(ref('members/' + me.uid), null, d => { if (d.exists) S.role = d.data().role; else if (!d.metadata.fromCache) removed(); });
+  on(ref('members/' + me.uid), null, d => { if (d.exists){ S.role = d.data().role; migrateBalances(); } else if (!d.metadata.fromCache) removed(); });
   on(fs.doc('stores/' + sid), 'store', d => { if (d.exists) S.storeName = d.data().name || 'Tindahan'; });
   on(col('members'), 'members', q => { S.members = byId(q); });
   on(col('products'), 'products', q => { S.products = byId(q); });
-  on(col('customers'), 'customers', q => { customers = docsOf(q); S.custs = custsFromDocs(customers, entries); });
-  on(col('entries'), 'entries', q => { entries = docsOf(q); S.custs = custsFromDocs(customers, entries); });
+  on(col('customers'), 'customers', q => { S.custs = byId(q); if (!q.metadata.fromCache){ custServer = true; migrateBalances(); } });
+  // Today's entries only (Report "today"); balances live on the customers, full history loads per customer.
+  on(col('entries').where('t', '>=', startOfToday()), 'entries', q => { todayEntries = docsOf(q); });
   // Live: today's sales only, so reopening the app costs today's reads, not 30 days' (Firestore re-reads a
   // listener in full after 30 minutes offline). The last 30 days load on demand, once per session (loadRecent).
   on(col('sales').where('t', '>=', startOfToday()), 'sales', q => { liveSales = docsOf(q); rebuildDays(); });
@@ -1381,7 +1431,7 @@ const Field = ({label, children, help}) => html`<${Form.Item} label=${label} hel
 const Money = props => html`<${InputNumber} className="full" size="large" min=${0} prefix="₱" inputMode="decimal" ...${props} />`;
 const dueTagRaw = (due, bal) => { const st = dueStateRaw(due, bal); if (!st) return null;
   return st === 'over' ? html`<${Tag} color="red">Overdue since ${dueStr(due)}<//>` : st === 'today' ? html`<${Tag} color="orange">Due today<//>` : html`<${Tag} color="gold">Due ${dueStr(due)}<//>`; };
-const dueTag = c => dueTagRaw(c.due, balance(c));
+const dueTag = c => dueTagRaw(c.due, custBal(c));
 const payTag = (s, c) => s.voided ? html`<${Tag}>Voided<//>` : s.pay === 'utang' ? html`<${Tag} color="red">Utang${c ? html`: ${U(c.name)}` : ''}<//>` : s.pay === 'gcash' ? html`<${Tag} color="blue">GCash<//>` : html`<${Tag} color="green">Cash<//>`;
 const tabLabel = (Icon, text) => html`<div class="seg"><${Icon} /><span>${text}</span></div>`;
 
@@ -1450,22 +1500,31 @@ function SellView({open}){
 // Older months are read from the server on request (the live listener only covers 30 days).
 // Fetched sales are kept so their receipts can open.
 let oldSales = {};
-function useMonthSales(month){
-  const [r, setR] = useState({loading: false, sales: null, error: ''});
+// withEntries: also the month's utang entries (Report payments), fetched and cached the same way.
+function useMonthSales(month, withEntries){
+  const [r, setR] = useState({loading: false, sales: null, entries: null, error: ''});
   useEffect(() => {
-    if (!month){ setR({loading: false, sales: null, error: ''}); return; }
+    if (!month){ setR({loading: false, sales: null, entries: null, error: ''}); return; }
     let live = true; const t0 = month.startOf('month').valueOf(), t1 = month.add(1, 'month').startOf('month').valueOf();
-    if (monthCache[t0]){ setR({loading: false, sales: monthCache[t0], error: ''}); return; } // one read per month per session
-    setR({loading: true, sales: null, error: ''});
-    col('sales').where('t', '>=', t0).where('t', '<', t1).get({source: 'server'})
-      .then(q => { const ss = docsOf(q); ss.forEach(s => { oldSales[s.id] = s; }); monthCache[t0] = ss; if (live) setR({loading: false, sales: ss, error: ''}); })
-      .catch(e => { console.error(e); if (live) setR({loading: false, sales: null, error: 'Connect to the internet to see older months.'}); });
+    const needS = !monthCache[t0], needE = withEntries && !monthEntries[t0];
+    const done = () => setR({loading: false, sales: monthCache[t0], entries: monthEntries[t0] || null, error: ''});
+    if (!needS && !needE){ done(); return; } // one read per month per session
+    setR({loading: true, sales: null, entries: null, error: ''});
+    const range = n => col(n).where('t', '>=', t0).where('t', '<', t1).get({source: 'server'});
+    Promise.all([needS && range('sales'), needE && range('entries')])
+      .then(([q, qe]) => {
+        if (q){ const ss = docsOf(q); ss.forEach(s => { oldSales[s.id] = s; }); monthCache[t0] = ss; }
+        if (qe) monthEntries[t0] = docsOf(qe);
+        if (live) done();
+      })
+      .catch(e => { console.error(e); if (live) setR({loading: false, sales: null, entries: null, error: 'Connect to the internet to see older months.'}); });
     return () => { live = false; };
-  }, [month && month.valueOf()]);
+  }, [month && month.valueOf(), !!withEntries]);
   if (!month || !r.sales) return r;
   // Sales made (or voided) since the month was fetched come from the live data.
   const t0 = month.startOf('month').valueOf(), t1 = month.add(1, 'month').startOf('month').valueOf();
-  return {...r, sales: mergeSales(r.sales, allSales().filter(x => x.t >= t0 && x.t < t1)).sort((a, b) => b.t - a.t)};
+  const entries = r.entries && mergeSales(monthEntries[t0] || r.entries, todayEntries.filter(x => x.t >= t0 && x.t < t1));
+  return {...r, entries, sales: mergeSales(r.sales, allSales().filter(x => x.t >= t0 && x.t < t1)).sort((a, b) => b.t - a.t)};
 }
 const MonthPick = ({value, onChange}) => html`<${DatePicker} picker="month" inputReadOnly placeholder="Pick a month" value=${value} onChange=${onChange}
   disabledDate=${d => d.isAfter(dayjs(), 'month')} />`;
@@ -1505,7 +1564,7 @@ function StockView({open}){
 
 function UtangView({open}){
   const rank = c => ({over: 0, today: 1, soon: 2})[dueState(c)] ?? 3;
-  const cs = custList().map(c => ({c, b: balance(c)})).sort((x, y) => (rank(x.c) - rank(y.c)) || (y.b - x.b) || x.c.name.localeCompare(y.c.name));
+  const cs = custList().map(c => ({c, b: custBal(c)})).sort((x, y) => (rank(x.c) - rank(y.c)) || (y.b - x.b) || x.c.name.localeCompare(y.c.name));
   const owed = sum(cs, x => Math.max(0, x.b)), overdue = cs.filter(x => dueState(x.c) === 'over').length;
   return html`<div>
     <div class="sec-head"><h2>Utang</h2>
@@ -1522,13 +1581,14 @@ function UtangView({open}){
 function ReportView(){
   const [rp, setRp] = useState('today');
   const [month, setMonth] = useState(() => dayjs().subtract(1, 'month'));
-  const ms = useMonthSales(rp === 'pick' ? month : null);
+  const ms = useMonthSales(rp === 'pick' ? month : null, true);
   useEffect(() => { if (rp === 'week' || rp === 'month') loadRecent(); }, [rp]);
   let days, t0, t1 = Infinity;
   if (rp === 'pick'){ t0 = month.startOf('month').valueOf(); t1 = month.add(1, 'month').startOf('month').valueOf(); days = month.daysInMonth(); }
   else { days = rp === 'today' ? 1 : rp === 'week' ? 7 : 30; const st = new Date(); st.setHours(0, 0, 0, 0); st.setDate(st.getDate() - (days - 1)); t0 = st.getTime(); }
   const ss = (rp === 'pick' ? (ms.sales || []) : allSales()).filter(x => !x.voided && x.t >= t0 && x.t < t1);
-  const pays = Object.values(S.custs).flatMap(c => (c.entries || []).filter(e => e.type === 'bayad' && e.t >= t0 && e.t < t1));
+  const ents = rp === 'pick' ? (ms.entries || []) : rp === 'today' ? todayEntries : mergeSales(recentEntries, todayEntries);
+  const pays = ents.filter(e => e.type === 'bayad' && e.t >= t0 && e.t < t1);
   const costOf = l => l.cost != null ? l.cost : ((S.products[l.pid] || {}).cost || 0);
   const rev = sum(ss, x => x.total), cogs = sum(ss, x => sum(x.items || [], l => costOf(l) * l.qty));
   const byPay = k => sum(ss.filter(x => x.pay === k), x => x.total);
@@ -1546,7 +1606,7 @@ function ReportView(){
   const top = Object.entries(m).sort((a, b) => b[1].r - a[1].r).slice(0, 5);
   const low = Object.values(S.products).filter(isLow).sort((a, b) => (+a.stock || 0) - (+b.stock || 0));
   const val = sum(Object.values(S.products), i => (i.cost || 0) * Math.max(0, +i.stock || 0));
-  const owed = sum(Object.values(S.custs), c => Math.max(0, balance(c)));
+  const owed = sum(Object.values(S.custs), c => Math.max(0, custBal(c)));
   return html`<div>
     <div class="sec-head"><h2>Report</h2></div>
     <${Segmented} block value=${rp} onChange=${setRp} options=${[{value: 'today', label: 'Today'}, {value: 'week', label: '7 days'}, {value: 'month', label: '30 days'}, {value: 'pick', label: 'Month'}]} style=${{marginBottom: 14}} />
@@ -1630,8 +1690,8 @@ function PickSheet({open, msg}){
   const cs = custList();
   return html`<div>
     <p class="muted" style=${{marginTop: 0}}>Total ${peso(saleTotal())}</p>
-    ${cs.length ? html`<${Card} className="list-card"><${List} dataSource=${cs} renderItem=${c => html`<${List.Item} key=${c.id} onClick=${() => go(c.id)} extra=${html`<span class=${'amt' + (balance(c) > 0 ? ' owe' : '')}>${peso(Math.max(0, balance(c)))}</span>`}>
-      <${List.Item.Meta} title=${U(c.name)} description=${balance(c) > 0 ? 'Owes ' + peso(balance(c)) : 'No balance'} /><//>`} /><//>` : null}
+    ${cs.length ? html`<${Card} className="list-card"><${List} dataSource=${cs} renderItem=${c => html`<${List.Item} key=${c.id} onClick=${() => go(c.id)} extra=${html`<span class=${'amt' + (custBal(c) > 0 ? ' owe' : '')}>${peso(Math.max(0, custBal(c)))}</span>`}>
+      <${List.Item.Meta} title=${U(c.name)} description=${custBal(c) > 0 ? 'Owes ' + peso(custBal(c)) : 'No balance'} /><//>`} /><//>` : null}
     <${Form} layout="vertical" style=${{marginTop: 14}}><${Field} label="New customer"><${Input} size="large" placeholder="Name" maxLength=${200} value=${name} onChange=${e => setName(e.target.value)} onPressEnter=${addNew} /><//><//>
     <div class="btnrow" style=${{marginTop: 0}}><${Button} type="primary" size="large" onClick=${addNew}>Add and continue<//><${Button} size="large" onClick=${() => open({kind: 'cart'})}>Back<//></div>
   </div>`;
@@ -1719,14 +1779,21 @@ function NewCustSheet({open, close, msg}){
 
 function CustSheet({id, open, close, msg}){
   const c = S.custs[id];
-  const b = c ? balance(c) : 0;
+  const b = c ? custBal(c) : 0;
   const [pay, setPay] = useState(b > 0 ? b : null);
   const [via, setVia] = useState('cash');
   const [ph, setPh] = useState(c && c.phone ? fmtPhone(c.phone) : '');
   const [addOpen, setAddOpen] = useState(false);
   const [amt, setAmt] = useState(null); const [note, setNote] = useState('');
+  // This customer's full history, listened to only while the panel is open.
+  const [hist, setHist] = useState(null);
+  useEffect(() => {
+    if (histStop) histStop();
+    const u = histStop = col('entries').where('cust', '==', id).onSnapshot(q => setHist(docsOf(q)), e => console.error(e));
+    return () => { u(); if (histStop === u) histStop = null; };
+  }, [id]);
   if (!c) return html`<${Empty} description="This customer was deleted." />`;
-  const es = [...(c.entries || [])].sort((x, y) => y.t - x.t);
+  const es = [...(hist || [])].sort((x, y) => y.t - x.t);
   const record = () => {
     if (!(pay > 0)) return msg('Enter an amount');
     const a = b > 0 ? Math.min(pay, b) : pay;
@@ -1761,8 +1828,8 @@ function CustSheet({id, open, close, msg}){
         <${Button} type="primary" danger block size="large" onClick=${addUtang}>Add utang<//>
       <//><//>` : null}
     <div class="sub-title">History</div>
-    ${es.length ? html`<${List} size="small" dataSource=${es} renderItem=${e => html`<${List.Item} key=${e.id} actions=${!canSee('delete') ? [] : [
-        html`<${Popconfirm} key="d" title="Remove this entry?" okText="Remove" cancelText="Keep" okButtonProps=${{danger: true}} onConfirm=${() => A.delEntry(id, e.id)}><${Button} size="small" type="text" icon=${html`<${DeleteOutlined} />`} aria-label="Remove entry" /><//>`]}>
+    ${!hist ? html`<div class="loading" style=${{padding: '16px 0'}}><${Spin} /></div>` : es.length ? html`<${List} size="small" dataSource=${es} renderItem=${e => html`<${List.Item} key=${e.id} actions=${!canSee('delete') ? [] : [
+        html`<${Popconfirm} key="d" title="Remove this entry?" okText="Remove" cancelText="Keep" okButtonProps=${{danger: true}} onConfirm=${() => A.delEntry(id, e)}><${Button} size="small" type="text" icon=${html`<${DeleteOutlined} />`} aria-label="Remove entry" /><//>`]}>
         <${List.Item.Meta} title=${e.type === 'utang' && e.note ? U(e.note) : entryLabel(e)} description=${dateStr(e.t)} />
         <span class=${'amt ' + (e.type === 'bayad' ? 'ok' : 'owe')}>${(e.type === 'bayad' ? '−' : '+') + peso(e.amt)}</span>
       <//>`} />` : html`<${Empty} image=${Empty.PRESENTED_IMAGE_SIMPLE} description="No utang records yet." />`}
@@ -1772,7 +1839,7 @@ function CustSheet({id, open, close, msg}){
 }
 
 function reminderText(c){
-  const b = balance(c), st = dueState(c), d = c.due ? dueStr(c.due) : '';
+  const b = custBal(c), st = dueState(c), d = c.due ? dueStr(c.due) : '';
   if (LANG === 'tl') return `Hi ${c.name}! Paalala lang po mula sa ${S.storeName}: ang utang ninyo ay ${peso(b)}${st === 'over' ? `, na dapat nabayaran noong ${d}` : c.due ? `, bayaran po sana sa ${d}` : ''}. Pwede pong cash o GCash. Salamat po!`;
   return `Hi ${c.name}! A friendly reminder from ${S.storeName}: your utang is ${peso(b)}${st === 'over' ? `, which was due on ${d}` : c.due ? `, due on ${d}` : ''}. You can pay in cash or GCash. Thank you!`;
 }
