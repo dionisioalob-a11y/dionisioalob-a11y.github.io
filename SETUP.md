@@ -12,6 +12,8 @@ Done once for the whole app, not per store.
    - **Google.** Pick a support email.
    - **Apple.** Needs an Apple Developer account: create a Services ID and a key for
      "Sign in with Apple", and paste the Services ID, Team ID, Key ID and private key into Firebase.
+     The button is hidden until then: set `APPLE_SIGNIN = true` next to `CONFIG` in `index.html` once
+     Apple is enabled. It must be on before an App Store release (Apple guideline 4.8).
      Add the Firebase redirect URL (`https://<project-id>.firebaseapp.com/__/auth/handler`) to the
      Services ID's return URLs.
    - **Email/Password**, then turn on **Email link (passwordless sign-in)** inside it.

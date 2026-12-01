@@ -859,6 +859,7 @@ const chunk = (arr, n = 500) => { const out = []; for (let i = 0; i < arr.length
 // Paste the web app config from the Firebase console here (see SETUP.md).
 const CONFIG = {apiKey: 'AIzaSyB6IYLU9ef4xK7moA4-0lNqQkKEAgIfJZY', authDomain: 'tindahan-ph-app.firebaseapp.com', projectId: 'tindahan-ph-app', appId: '1:981164644333:web:4d4363e9a357d112dc39e4'};
 const SITE_KEY = 'REPLACE_WITH_RECAPTCHA_ENTERPRISE_SITE_KEY'; // App Check, see SETUP.md
+const APPLE_SIGNIN = false; // turn on once Apple sign-in is set up in Firebase (needs an Apple Developer account, see SETUP.md)
 const LOCAL = location.hostname === 'localhost' && location.protocol !== 'capacitor:';
 firebase.initializeApp(LOCAL ? {...CONFIG, projectId: 'demo-tindahan'} : CONFIG);
 // iPhone app (Capacitor): sign-in and App Check go through native plugins.
@@ -1767,7 +1768,7 @@ function SignInScreen(){
     ${S.online ? null : html`<${Alert} type="warning" showIcon style=${{marginBottom: 16}} message="Connect to the internet to sign in the first time." />`}
     <div style=${{display: 'flex', flexDirection: 'column', gap: 10}}>
       <${Button} type="primary" size="large" block disabled=${!S.online} onClick=${google}>Sign in with Google<//>
-      <${Button} size="large" block disabled=${!S.online} onClick=${apple}>Sign in with Apple<//>
+      ${APPLE_SIGNIN ? html`<${Button} size="large" block disabled=${!S.online} onClick=${apple}>Sign in with Apple<//>` : null}
     </div>
     ${NATIVE ? null : html`<div class="sub-title">Or use your email</div>`}
     ${NATIVE ? null : sent ? html`<${Alert} type="success" showIcon message=${'Check ' + email.trim() + ' for the sign-in link.'} />` : html`<div style=${{display: 'flex', gap: 8}}>
