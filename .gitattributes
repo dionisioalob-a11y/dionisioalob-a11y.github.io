@@ -1,0 +1,11 @@
+# Store text files with LF; binaries untouched. Explicit types because index.html (inlined libraries) looks binary to auto-detection.
+* text=auto eol=lf
+*.html text eol=lf
+*.js text eol=lf
+*.mjs text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.rules text eol=lf
+*.png binary
+*.jpg binary
