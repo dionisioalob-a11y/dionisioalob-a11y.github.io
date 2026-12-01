@@ -84,3 +84,19 @@ test('checkBackup3 finds records the database rules would refuse', () => {
   assert.match(p.join('\n'), /extra/);
   assert.match(p.join('\n'), /more than 100 items/);
 });
+
+test('balDelta and balancesOf', () => {
+  assert.equal(M.balDelta({type: 'utang', amt: 12}), 12);
+  assert.equal(M.balDelta({type: 'start', amt: 5}), 5);
+  assert.equal(M.balDelta({type: 'bayad', amt: 7}), -7);
+  assert.deepEqual(M.balancesOf([
+    {cust: 'a', type: 'start', amt: 0.1}, {cust: 'a', type: 'utang', amt: 0.2}, {cust: 'b', type: 'utang', amt: 10},
+    {cust: 'b', type: 'bayad', amt: 10}, {cust: 'a', type: 'bayad', amt: 0.05}]), {a: 0.25, b: 0});
+  assert.deepEqual(M.balancesOf([]), {});
+});
+
+test('checkBackup3 allows customer bal and lastEntry', () => {
+  const b = {customers: [{id: 'c1', name: 'N', phone: null, due: null, reminded: null, bal: 10, lastEntry: null}]};
+  assert.deepEqual(M.checkBackup3(b), []);
+  assert.equal(M.checkBackup3({customers: [{...b.customers[0], bal: '10'}]}).length, 1);
+});

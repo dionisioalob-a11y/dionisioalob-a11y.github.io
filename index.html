@@ -857,7 +857,12 @@ const timeStr = t => new Date(t).toLocaleTimeString('en-PH', {hour: 'numeric', m
 const when = t => (isToday(t) ? 'Today' : new Date(t).toLocaleDateString('en-PH', {month: 'short', day: 'numeric'})) + ' ' + timeStr(t);
 const dateStr = t => new Date(t).toLocaleDateString('en-PH', {month: 'short', day: 'numeric', year: 'numeric'});
 const sum = (a, f) => a.reduce((x, y) => x + f(y), 0);
-const balance = c => r2(sum(c.entries || [], e => e.type === 'bayad' ? -e.amt : e.amt));
+const balDelta = e => e.type === 'bayad' ? -e.amt : e.amt;
+const balance = c => r2(sum(c.entries || [], balDelta));
+// {[cust]: balance} from utang entries (restore, migration, sample store)
+const balancesOf = entries => { const o = {}; for (const e of entries) o[e.cust] = (o[e.cust] || 0) + balDelta(e); for (const k in o) o[k] = r2(o[k]); return o; };
+// The customer's stored running balance; the UI never sums history.
+const custBal = c => r2(+c.bal || 0);
 const lowAt = p => p.low ?? 5;
 const isLow = p => (+p.stock || 0) <= lowAt(p);
 const hasPack = p => !!p && +p.packSize > 1 && +p.packPrice > 0;
@@ -870,7 +875,7 @@ const dueOptions = () => {
 };
 const dueStr = k => new Date(k + 'T00:00:00').toLocaleDateString('en-PH', {month: 'short', day: 'numeric'});
 const dueStateRaw = (due, bal) => { if (!due || !(bal > 0)) return null; const t = dayKey(); return due < t ? 'over' : due === t ? 'today' : 'soon'; };
-const dueState = c => dueStateRaw(c.due, balance(c));
+const dueState = c => dueStateRaw(c.due, custBal(c));
 const entryLabel = e => e.type === 'bayad' ? (e.via === 'gcash' ? 'Payment received by GCash' : 'Payment received') : e.type === 'start' ? 'Earlier balance' : (e.note || 'Utang');
 
 const daysFromSales = sales => {
@@ -914,7 +919,7 @@ const parseBackup3 = o => {
 // s = text up to 200 or null, n = number or null, b = true/false, l = list of up to 100; ! = required.
 const BACKUP_FIELDS = {
   products: ['Product', {name: 's!', price: 'n', cost: 'n', stock: 'n!', low: 'n', packName: 's', packSize: 'n', packPrice: 'n'}],
-  customers: ['Customer', {name: 's!', phone: 's', due: 's', reminded: 'n'}],
+  customers: ['Customer', {name: 's!', phone: 's', due: 's', reminded: 'n', bal: 'n', lastEntry: 's'}],
   entries: ['Utang entry', {cust: 's!', t: 'n', type: 's!', amt: 'n!', note: 's', via: 's', sale: 's', by: 's'}],
   sales: ['Sale', {t: 'n', date: 's', items: 'l', sub: 'n', disc: 'n', total: 'n', pay: 's', cust: 's', paid: 'n', change: 'n', ref: 's', by: 's', voided: 'b', vt: 'n'}]
 };
