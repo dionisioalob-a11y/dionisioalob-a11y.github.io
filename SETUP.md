@@ -61,7 +61,7 @@ App Check makes Firestore accept calls only from the real app.
 
 | Placeholder | Where | Value |
 |---|---|---|
-| `YOUR_GITHUB_USER.github.io` | `android/twa-manifest.json` | your GitHub Pages host. The app is assumed at `/Tindahan/`; if the path differs, change `startUrl` and the URLs there |
+| Pages host | `android/twa-manifest.json` | set to `dionisioalob-a11y.github.io`, app at `/Tindahan/` (the GitHub repo must be named exactly `Tindahan`) |
 | `privacy@example.com` | `privacy.html` | your real contact email |
 | `REPLACE_WITH_SHA256_FINGERPRINT` | `.well-known/assetlinks.json` | see Android below |
 
