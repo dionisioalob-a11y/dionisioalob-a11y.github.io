@@ -95,6 +95,19 @@ main{padding-top:14px;padding-bottom:190px}
 .auth-hero small{display:block;opacity:.85;font-size:15px;margin-top:4px}
 .auth main{padding-top:18px;padding-bottom:40px}
 .otp-code{font-family:var(--display);font-weight:800;letter-spacing:.12em}
+/* Tablets and laptops: phones (<640px) keep the layout above unchanged. */
+@media (min-width:640px){ .wrap{max-width:900px} .auth .wrap{max-width:640px} }
+.shell.wide{display:grid;grid-template-columns:200px minmax(0,1fr);min-height:100vh}
+.shell.wide .wrap{max-width:1280px}
+.shell.wide main{padding-bottom:40px}
+.shell.wide .stats{grid-template-columns:repeat(4,1fr)}
+.sidebar{position:sticky;top:0;height:100vh;overflow-y:auto;background:var(--surf);border-right:1.5px solid var(--line);padding:16px 10px calc(16px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;gap:4px}
+.sidebar .brandname{font-family:var(--display);font-weight:800;font-size:22px;color:var(--brand);padding:4px 12px 14px}
+.navbtn{display:flex;align-items:center;gap:12px;width:100%;padding:10px 12px;border:0;border-radius:12px;background:transparent;color:var(--ink);font-family:inherit;font-weight:600;font-size:15px;line-height:1.2;cursor:pointer;text-align:left}
+.navbtn .anticon{font-size:18px}
+.navbtn:hover{background:var(--bg)}
+.navbtn[aria-current="page"]{background:var(--brand);color:var(--onbrand)}
+.navbtn:focus-visible{outline:3px solid var(--sun);outline-offset:2px}
 </style>
 </head>
 <body>
@@ -1242,6 +1255,13 @@ function useHashTab(names, dflt){
   useEffect(() => { const h = () => setTab(read()); window.addEventListener('hashchange', h); return () => window.removeEventListener('hashchange', h); }, []);
   return [tab, v => { location.hash = v; setTab(v); }];
 }
+// True on tablets in landscape and laptops; switches live on rotate or resize.
+function useWide(){
+  const mq = window.matchMedia('(min-width: 900px)');
+  const [wide, setWide] = useState(mq.matches);
+  useEffect(() => { const h = e => setWide(e.matches); mq.addEventListener('change', h); return () => mq.removeEventListener('change', h); }, []);
+  return wide;
+}
 
 /* ================= Owner views ================= */
 function SellView({open}){
@@ -1656,6 +1676,7 @@ function OwnerApp(){
   const {message} = AntApp.useApp();
   const msg = m => message.open({content: m, type: 'info'});
   const [tab, setTab] = useHashTab(['sell', 'sales', 'stock', 'utang', 'report'], 'sell');
+  const wide = useWide();
   const [sheet, setSheet] = useState(null);
   const open = s => setSheet({...s, key: newId()});
   const close = () => setSheet(null);
@@ -1672,30 +1693,44 @@ function OwnerApp(){
   }
   const p = {open, close, msg, ...(sheet || {})};
   const C = sheet && {cart: CartSheet, pick: PickSheet, receipt: ReceiptSheet, product: ProductSheet, newCust: NewCustSheet, cust: CustSheet, remind: RemindSheet, settings: SettingsSheet, backupText: BackupTextSheet}[sheet.kind];
+  const tabs = [['sell', ShopOutlined, 'Sell'], ['sales', UnorderedListOutlined, 'Sales'], ['stock', InboxOutlined, 'Stock'], ['utang', TeamOutlined, 'Utang'], ['report', BarChartOutlined, 'Report']];
 
-  return html`<div>
-    <header class="topbar"><div class="wrap">
+  const header = html`<header class="topbar"><div class="wrap">
       <div><small>${new Date().toLocaleDateString('en-PH', {weekday: 'long', month: 'long', day: 'numeric'})}</small><div class="htotal">${peso(todayTotal())}</div><small>Sales today</small></div>
       <button class=${'pillbtn' + (S.pending ? ' pend' : '')} onClick=${() => open({kind: 'settings'})} aria-label="Store settings and backup">${status}</button>
-    </div></header>
-    <main class="wrap">
+    </div></header>`;
+  const body = html`<main class="wrap">
       ${S.banner ? html`<${Alert} style=${{marginBottom: 12}} type="info" showIcon message=${S.banner} />` : null}
       ${tab === 'sell' ? html`<${SellView} open=${open} />` : tab === 'sales' ? html`<${SalesView} open=${open} />` : tab === 'stock' ? html`<${StockView} open=${open} />`
         : tab === 'utang' ? html`<${UtangView} open=${open} />` : html`<${ReportView} />`}
-    </main>
+    </main>`;
+  // Panels slide up on phones and open on the right on tablets and laptops.
+  const drawer = wide
+    ? html`<${Drawer} open=${!!sheet} onClose=${close} placement="right" width=${440} title=${title} destroyOnClose>
+        ${C ? html`<${C} key=${sheet.key} ...${p} />` : null}
+      <//>`
+    : html`<${Drawer} open=${!!sheet} onClose=${close} placement="bottom" height="auto" title=${title} destroyOnClose
+        styles=${{wrapper: {height: 'auto', maxHeight: '88vh'}, body: {maxHeight: 'calc(88vh - 56px)', overflow: 'auto'}}}>
+        ${C ? html`<${C} key=${sheet.key} ...${p} />` : null}
+      <//>`;
+
+  if (wide) return html`<div class="shell wide">
+    <nav class="sidebar" aria-label="Tabs">
+      <div class="brandname">Tindahan</div>
+      ${tabs.map(([v, Icon, t]) => html`<button key=${v} class="navbtn" aria-current=${tab === v ? 'page' : undefined} onClick=${() => setTab(v)}><${Icon} /><span>${t}</span></button>`)}
+    </nav>
+    <div>${header}${body}</div>
+    ${drawer}
+  </div>`;
+
+  return html`<div>
+    ${header}
+    ${body}
     <div class="footer"><div class="wrap">
       ${tab === 'sell' && n > 0 ? html`<${Button} className="cartbtn" block onClick=${() => open({kind: 'cart'})}><span>${n} item${n > 1 ? 's' : ''}</span><span>Review, ${peso(saleTotal())}</span><//>` : null}
-      <${Segmented} block value=${tab} onChange=${setTab} options=${[
-        {value: 'sell', label: tabLabel(ShopOutlined, 'Sell')},
-        {value: 'sales', label: tabLabel(UnorderedListOutlined, 'Sales')},
-        {value: 'stock', label: tabLabel(InboxOutlined, 'Stock')},
-        {value: 'utang', label: tabLabel(TeamOutlined, 'Utang')},
-        {value: 'report', label: tabLabel(BarChartOutlined, 'Report')}]} />
+      <${Segmented} block value=${tab} onChange=${setTab} options=${tabs.map(([v, Icon, t]) => ({value: v, label: tabLabel(Icon, t)}))} />
     </div></div>
-    <${Drawer} open=${!!sheet} onClose=${close} placement="bottom" height="auto" title=${title} destroyOnClose
-      styles=${{wrapper: {height: 'auto', maxHeight: '88vh'}, body: {maxHeight: 'calc(88vh - 56px)', overflow: 'auto'}}}>
-      ${C ? html`<${C} key=${sheet.key} ...${p} />` : null}
-    <//>
+    ${drawer}
   </div>`;
 }
 
@@ -1778,7 +1813,7 @@ function NoStoreScreen(){
 
 /* ================= Language (English / Taglish) ================= */
 const TL = {
-  'Sell': 'Magbenta', 'Sales': 'Benta', 'Stock': 'Stock', 'Utang': 'Utang', 'Report': 'Ulat',
+  'Sell': 'Magbenta', 'Tabs': 'Mga tab', 'Sales': 'Benta', 'Stock': 'Stock', 'Utang': 'Utang', 'Report': 'Ulat',
   'Sales today': 'Benta ngayong araw', 'Saved': 'Naka-save', 'Offline': 'Offline',
   'Search products': 'Hanapin ang produkto', 'Out of stock': 'Ubos na', 'Few left': 'Paubos na', 'In stock': 'Meron pa',
   'Other amount': 'Ibang halaga', 'Current sale': 'Kasalukuyang benta', 'Subtotal': 'Subtotal', 'Discount': 'Discount', 'Total': 'Kabuuan',

@@ -6,3 +6,5 @@ android/build/
 firestore-debug.log
 www/
 ios/App/App/GoogleService-Info.plist
+firebase-debug.log
+.playwright-mcp/
