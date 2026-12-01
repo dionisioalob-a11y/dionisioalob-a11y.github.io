@@ -892,11 +892,11 @@ const inc = n => firebase.firestore.FieldValue.increment(n);
 const fail = e => { if (e && e.code === 'permission-denied') notify('Not allowed'); else console.error(e); };
 // Every gated feature is owner only; helpers sell, count stock and record utang.
 const canSee = feature => isOwner();
-function genCode(){
-  const used = new Set(Object.values(S.custs).map(c => c.code));
-  let c; do { c = String(Math.floor(100000 + Math.random() * 900000)); } while (used.has(c));
-  return c;
-}
+const STORE_COLS = ['products', 'sales', 'customers', 'entries'];
+// Batched writes, 500 ops per batch. An op is [docRef, data], or [docRef, null] to delete.
+const commitOps = ops => Promise.all(chunk(ops).map(part => { const b = fs.batch(); part.forEach(([r, d]) => d ? b.set(r, d) : b.delete(r)); return b.commit(); }));
+// {products, sales, customers, entries} of records with ids; the id is the doc key, never a field.
+const putAll = data => commitOps(STORE_COLS.flatMap(n => (data[n] || []).map(({id, ...d}) => [ref(n + '/' + id), d])));
 
 const A = {
   add(pid, unit){
@@ -972,80 +972,89 @@ function loadSample(){
   const rnd = rng(20261130), pick = a => a[Math.floor(rnd() * a.length)];
   const P = [['Instant noodles', 16, 12.5, 38], ['Coffee 3-in-1', 9, 6.5, 55], ['Softdrink (mismo)', 22, 16, 18], ['Egg', 10, 8, 26], ['Rice, 1 kg', 58, 50, 9], ['Laundry soap bar', 23, 17, 4],
     ['Shampoo sachet', 8, 5.5, 70], ['Canned sardines', 26, 21, 22], ['Bread (pandesal, 10 pcs)', 30, 22, 12], ['Cooking oil, 1/4 L', 32, 25, 3], ['Candy', 1, 0.6, 180], ['Bottled water', 15, 10, 16]];
-  const prods = P.map(([name, price, cost, stock]) => ({id: newId(), name, price, cost, stock, low: 5}));
+  const products = P.map(([name, price, cost, stock]) => ({id: newId(), name, price, cost, stock, low: 5}));
   const PK = {'Coffee 3-in-1': ['Tali', 10, 85], 'Shampoo sachet': ['Strip', 12, 90], 'Candy': ['Bag', 50, 45]};
-  prods.forEach(p => { const k = PK[p.name]; if (k){ p.packName = k[0]; p.packSize = k[1]; p.packPrice = k[2]; } });
-  prods.forEach(p => W.product(p));
+  products.forEach(p => { const k = PK[p.name]; if (k){ p.packName = k[0]; p.packSize = k[1]; p.packPrice = k[2]; } });
   const C = [['Aling Nena', 120, '09171234567'], ['Mang Jun', 0, '09181234567'], ['Ate Liza', 45, '09191234567']];
-  const custs = C.map(([name, start, phone]) => ({id: newId(), name, phone, code: genCode(), entries: start ? [{id: newId(), t: Date.now() - 9 * 864e5, type: 'start', amt: start, note: 'Earlier balance'}] : []}));
-  custs.forEach(c => { S.custs[c.id] = c; });
+  const customers = C.map(([name, , phone]) => ({id: newId(), name, phone, due: null}));
+  const entries = [], sales = [], by = me.uid;
+  C.forEach(([, start], i) => { if (start) entries.push({id: newId(), cust: customers[i].id, t: Date.now() - 9 * 864e5, type: 'start', amt: start, note: 'Earlier balance', by}); });
   const now = new Date();
   for (let back = 6; back >= 0; back--){
     const day = new Date(now); day.setDate(now.getDate() - back);
-    const k = dayKey(day), sales = [], n = 7 + Math.floor(rnd() * 8);
+    const n = 7 + Math.floor(rnd() * 8);
     for (let i = 0; i < n; i++){
       const t = new Date(day); t.setHours(6 + Math.floor(rnd() * 14), Math.floor(rnd() * 60), 0, 0);
       if (t > now) continue;
       const items = [], lines = 1 + Math.floor(rnd() * 3);
       for (let j = 0; j < lines; j++){
-        const p = pick(prods); if (items.some(x => x.pid === p.id)) continue;
+        const p = pick(products); if (items.some(x => x.pid === p.id)) continue;
         if (p.packSize && rnd() < .35) items.push({pid: p.id, unit: 'pack', per: p.packSize, name: p.name + ' (' + p.packName + ')', price: p.packPrice, cost: r2(p.cost * p.packSize), qty: 1});
         else items.push({pid: p.id, unit: 'pc', per: 1, name: p.name, price: p.price, cost: p.cost, qty: 1 + Math.floor(rnd() * (p.price < 5 ? 10 : 3))});
       }
       const total = r2(sum(items, l => l.price * l.qty)), r = rnd();
       const pay = r < .68 ? 'cash' : r < .85 ? 'gcash' : 'utang', id = newId() + i;
-      const sale = {id, t: t.getTime(), items, sub: total, disc: 0, total, pay, cust: null, paid: null, change: 0, ref: pay === 'gcash' ? String(1000000000000 + Math.floor(rnd() * 8999999999999)) : null};
+      const sale = {id, t: t.getTime(), date: dayKey(t), items, sub: total, disc: 0, total, pay, cust: null, paid: null, change: 0, ref: pay === 'gcash' ? String(1000000000000 + Math.floor(rnd() * 8999999999999)) : null, by};
       if (pay === 'cash' && rnd() < .5){ const paid = Math.ceil(total / 20) * 20 + (rnd() < .5 ? 0 : 20); sale.paid = paid; sale.change = r2(paid - total); }
-      if (pay === 'utang'){ const c = pick(custs); sale.cust = c.id; c.entries.push({id: newId(), t: sale.t, type: 'utang', amt: total, note: summary(items), sale: id}); }
+      if (pay === 'utang'){ const c = pick(customers); sale.cust = c.id; entries.push({id: newId(), cust: c.id, t: sale.t, type: 'utang', amt: total, note: summary(items).slice(0, 200), sale: id, by}); }
       sales.push(sale);
     }
-    sales.sort((a, b) => a.t - b.t);
-    S.days[k] = {date: k, sales, total: 0}; W.day(k);
   }
-  const nena = custs[0]; nena.entries.push({id: newId(), t: Date.now() - 2 * 864e5, type: 'bayad', amt: 60, note: '', via: 'gcash'});
+  entries.push({id: newId(), cust: customers[0].id, t: Date.now() - 2 * 864e5, type: 'bayad', amt: 60, note: null, via: 'gcash', by});
   const ago = new Date(); ago.setDate(ago.getDate() - 10);
-  custs[0].due = dayKey(ago);
-  custs[2].due = dueOptions()[1][1];
-  custs.forEach(c => { c.entries.sort((a, b) => a.t - b.t); W.cust(c); });
-  emit();
+  customers[0].due = dayKey(ago);
+  customers[2].due = dueOptions()[1][1];
+  putAll({products, customers, entries, sales}).catch(fail);
 }
-function resetAll(){
-  Object.keys(S.products).forEach(id => W.delProduct(id));
-  Object.values(S.custs).forEach(c => W.delCust(c));
-  Object.keys(S.days).forEach(k => { delete S.days[k]; unstore('/days/' + k); });
+// Deletes every record (not members). Offline, get() falls back to the cache.
+async function resetAll(){
+  const qs = await Promise.all(STORE_COLS.map(n => col(n).get()));
   S.cart = {}; S.disc = 0; emit();
+  return commitOps(qs.flatMap(q => q.docs.map(d => [d.ref, null])));
 }
 /* ---------- Backup ---------- */
 async function snapshot(){
-  const days = S.days; // TASK5: read every sale for the backup
-  return {format: 'tindahan-2', exported: new Date().toISOString(), storeName: S.storeName,
-    products: Object.values(S.products), customers: Object.values(S.custs), days: Object.values(days)};
+  const sales = docsOf(await col('sales').get()), custs = Object.values(S.custs);
+  return backup3({storeName: S.storeName, products: Object.values(S.products), customers: custs.map(({entries, ...c}) => c), entries: custs.flatMap(c => c.entries), sales});
 }
+// Throws on a file that isn't tindahan-3. Writes are queued, not awaited, so restore works offline.
 function restoreData(d){
-  let products = [], customers = [], days = [];
-  if (d && d.format === 'tindahan-2'){
-    products = d.products || []; customers = d.customers || []; days = d.days || [];
-    if (d.storeName) A.setStoreName(d.storeName);
-  } else if (d && Array.isArray(d.items) && Array.isArray(d.customers)){
-    // Backup from the earlier phone-only version
-    products = d.items.map(i => ({id: String(i.id), name: String(i.name), price: r2(i.price), cost: r2(i.cost || 0), stock: Math.round(+i.stock || 0), low: 5}));
-    customers = d.customers.map(c => ({id: String(c.id), name: String(c.name), phone: c.phone || '', code: c.code || '',
-      entries: (+c.balance > 0) ? [{id: newId(), t: Date.now(), type: 'start', amt: r2(c.balance), note: 'Balance from backup'}] : []}));
-    const byDay = {};
-    (d.sales || []).forEach(s => {
-      const k = dayKey(new Date(s.t));
-      (byDay[k] = byDay[k] || {date: k, sales: [], total: 0}).sales.push({id: String(s.id), t: s.t,
-        items: (s.lines || []).map(l => ({pid: String(l.id), name: l.name, price: r2(l.price), cost: r2(l.cost || 0), qty: l.qty})),
-        sub: r2(s.sub), disc: r2(s.disc), total: r2(s.total), pay: s.type === 'utang' ? 'utang' : 'cash', cust: s.cust || null,
-        paid: s.paid ?? null, change: r2(s.change), voided: !!s.voided, vt: s.vt || null});
-    });
-    days = Object.values(byDay);
-  } else throw new Error('bad');
-  products.forEach(p => { if (p && p.id && p.name) W.product({low: 5, ...p}); });
-  customers.forEach(c => { if (c && c.id && c.name) W.cust({...c, code: c.code && !Object.values(S.custs).some(x => x.code === c.code && x.id !== c.id) ? c.code : genCode(), entries: c.entries || []}); });
-  days.forEach(dd => { if (dd && dd.date && Array.isArray(dd.sales)){ S.days[dd.date] = {date: dd.date, sales: dd.sales, total: 0}; W.day(dd.date); } });
-  emit();
-  return {p: products.length, c: customers.length, s: sum(days, x => (x.sales || []).length)};
+  const b = parseBackup3(d);
+  putAll(b).catch(fail);
+  if (b.storeName) A.setStoreName(b.storeName);
+  return {p: b.products.length, c: b.customers.length, s: b.sales.length};
+}
+
+/* ---------- Helpers and account ---------- */
+function addHelper(){
+  const code = newInviteCode();
+  fs.doc('invites/' + code).set({store: sid, expires: Date.now() + 86400000, by: me.uid, used: null}).catch(fail);
+  return code;
+}
+const removeMember = uid => ref('members/' + uid).delete().catch(fail);
+const STALE = 'For your safety, log out and sign in again, then tap Delete my account.';
+async function deleteAccount(){
+  if (!navigator.onLine) return notify('Connect to the internet to delete your account.');
+  // Firebase refuses to delete a sign-in older than 5 minutes; check before any record is deleted.
+  if (Date.now() - Date.parse(auth.currentUser.metadata.lastSignInTime) > 5 * 60000) return notify(STALE);
+  removing = true; // our own deletes must not start the "you were removed" flow
+  try {
+    if (isOwner()){
+      await resetAll();
+      await commitOps(Object.keys(S.members).filter(id => id !== me.uid).map(id => [ref('members/' + id), null]));
+      // shortcut: unused invites are left to expire (rules forbid listing); add an owner-scoped list rule if this matters
+      await fs.doc('stores/' + sid).delete();
+    }
+    await ref('members/' + me.uid).delete(); // owner: the rules allow it only once the store doc is gone
+    await fs.doc('users/' + me.uid).delete(); // allowed only once the member doc is gone
+    await auth.currentUser.delete();
+  } catch (e) {
+    removing = false; console.error(e);
+    return notify(e && e.code === 'auth/requires-recent-login' ? STALE : 'Couldn’t delete your account. Try again.');
+  }
+  stopListeners();
+  try { await fs.terminate(); await fs.clearPersistence(); } catch (e) { console.error(e); }
+  location.reload();
 }
 
 /* ---------- Session: sign-in, store, live listeners ---------- */
@@ -1176,7 +1185,7 @@ function useHashTab(names, dflt){
 function SellView({open}){
   const [q, setQ] = useState('');
   const ps = Object.values(S.products).sort((a, b) => a.name.localeCompare(b.name));
-  if (!ps.length) return html`<${Card}><${Empty} description="No products yet. Add what you sell, or load a sample store to try things out.">
+  if (!ps.length) return html`<${Card}><${Empty} description=${canSee('productEdit') ? 'No products yet. Add what you sell, or load a sample store to try things out.' : 'No products yet. Ask the store owner to add them.'}>
     ${canSee('productEdit') ? html`<div style=${{display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap'}}>
       <${Button} type="primary" onClick=${() => { location.hash = 'stock'; open({kind: 'product'}); }}>Add product<//>
       <${Button} onClick=${() => { loadSample(); notify('Sample store loaded'); }}>Load sample store<//>
@@ -1522,10 +1531,21 @@ function SettingsSheet({open, close, msg}){
     r.onload = () => { try { const n = restoreData(JSON.parse(r.result)); close(); msg(`Restored ${n.p} products, ${n.c} customers and ${n.s} sales`); } catch (e) { msg('That file is not a Tindahan backup'); } };
     r.readAsText(file);
   };
+  const [code, setCode] = useState(null);
+  const copyCode = () => navigator.clipboard.writeText(code).then(() => msg('Code copied'), () => msg('Select the code and copy it'));
+  const members = Object.values(S.members).sort((a, b) => (a.role === 'owner' ? -1 : 0) - (b.role === 'owner' ? -1 : 0));
   return html`<div>
-    ${canSee('manage') ? html`<div><${Form} layout="vertical"><${Field} label="Store name" help="Customers see this name."><div style=${{display: 'flex', gap: 8}}>
+    ${canSee('manage') ? html`<div><${Form} layout="vertical"><${Field} label="Store name" help="Shown at the top of the app for everyone in your store."><div style=${{display: 'flex', gap: 8}}>
       <${Input} size="large" maxLength=${100} value=${name} onChange=${e => setName(e.target.value)} onPressEnter=${() => A.setStoreName(name)} /><${Button} size="large" type="primary" onClick=${() => A.setStoreName(name)}>Save<//></div><//><//>
-    <div class="stats">
+    <div class="sub-title">Helpers</div>
+    <${Card} styles=${{body: {padding: '0 12px'}}}><${List} dataSource=${members} renderItem=${m => html`<${List.Item} key=${m.id} actions=${m.role === 'helper' ? [html`<${Popconfirm} title="Remove this helper?" description="They can no longer open this store." okText="Remove" cancelText="Keep" okButtonProps=${{danger: true}} onConfirm=${() => removeMember(m.id)}><${Button} danger>Remove<//><//>`] : []}>
+      <${List.Item.Meta} title=${m.name || m.email || ''} description=${html`<span>${m.email && m.email !== m.name ? m.email + ' ' : ''}<${Tag}>${m.role === 'owner' ? 'Owner' : 'Helper'}<//></span>`} /><//>`} /><//>
+    ${code ? html`<${Card} style=${{marginTop: 10, textAlign: 'center'}}>
+      <div class="otp-code" style=${{fontSize: 30}}>${code}</div>
+      <p class="muted" style=${{margin: '4px 0 10px'}}>Expires in 24 hours. Your helper taps Join a store and types this code.</p>
+      <${Button} size="large" onClick=${copyCode}>Copy code<//><//>` : null}
+    <div class="btnrow"><${Button} size="large" icon=${html`<${PlusOutlined} />`} onClick=${() => setCode(addHelper())}>Add helper<//></div>
+    <div class="stats" style=${{marginTop: 16}}>
       <${Stat} v=${S.online ? 'Online' : 'Offline'} l="Connection" />
       <${Stat} v=${S.pending} l="Changes waiting to sync" />
     </div>
@@ -1536,8 +1556,7 @@ function SettingsSheet({open, close, msg}){
         <label class="filebtn" onClick=${e => e.preventDefault()}>Restore from a backup file<//>
       <//>
       <input id="restore-file" type="file" accept=".json,application/json" style=${{display: 'none'}} onChange=${e => { restore(e.target.files[0]); e.target.value = ''; }} />
-    </div>
-    <p class="note">Backups from your earlier phone-only version can be restored here too.</p></div>` : null}
+    </div></div>` : null}
     <div class="sub-title">Language</div>
     <${LangSwitch} />
     <div class="sub-title">Account</div>
@@ -1548,9 +1567,16 @@ function SettingsSheet({open, close, msg}){
     <div class="btnrow" style=${{marginTop: 0}}>
       <${Popconfirm} title="Load the sample store?" description="Adds 12 products, 3 customers and a week of sales." okText="Load" cancelText="Cancel" onConfirm=${() => { loadSample(); close(); msg('Sample store loaded'); }}>
         <${Button} size="large">Load sample store<//><//>
-      <${Popconfirm} title="Delete everything?" description="All products, customers, utang and sales are removed. This can’t be undone." okText="Delete everything" cancelText="Keep" okButtonProps=${{danger: true}} onConfirm=${() => { resetAll(); close(); msg('Store reset'); }}>
+      <${Popconfirm} title="Delete everything?" description="All products, customers, utang and sales are removed. This can’t be undone." okText="Delete everything" cancelText="Keep" okButtonProps=${{danger: true}} onConfirm=${() => { resetAll().catch(fail); close(); msg('Store reset'); }}>
         <${Button} size="large" danger>Reset store<//><//>
     </div></div>` : null}
+    <div style=${{marginTop: 24}}>
+      ${isOwner()
+        ? html`<${Popconfirm} title="Delete your account and your store?" description="Save a backup file first. Every record is deleted and your helpers lose access. This can’t be undone." okText="Delete my account" cancelText="Save backup file" okButtonProps=${{danger: true}} onConfirm=${deleteAccount} onCancel=${saveBackup}>
+            <${Button} size="large" block danger>Delete my account<//><//>`
+        : html`<${Popconfirm} title="Delete your account?" description="You leave this store and your sign-in is removed. This can’t be undone." okText="Delete my account" cancelText="Cancel" okButtonProps=${{danger: true}} onConfirm=${deleteAccount}>
+            <${Button} size="large" block danger>Delete my account<//><//>`}
+    </div>
   </div>`;
 }
 
@@ -1717,7 +1743,7 @@ const TL = {
   'Cash in (sales and payments)': 'Pumasok na cash', 'GCash in (sales and payments)': 'Pumasok sa GCash', 'New utang given': 'Bagong utang', 'Utang collected': 'Nasingil na utang',
   'Total utang owed': 'Kabuuang utang', 'Stock value at cost': 'Halaga ng stock (puhunan)', 'Best sellers': 'Pinakamabenta', 'Restock soon': 'Kailangang mag-restock',
   'Everything is stocked.': 'Kumpleto ang stock.', 'No sales in this period.': 'Walang benta sa panahong ito.', 'Add cost prices in Stock to see profit.': 'Ilagay ang puhunan sa Stock para makita ang tubo.',
-  'Store settings': 'Settings ng tindahan', 'Store name': 'Pangalan ng tindahan', 'Customers see this name.': 'Ito ang makikita ng mga suki.', 'Save': 'I-save',
+  'Store settings': 'Settings ng tindahan', 'Store name': 'Pangalan ng tindahan', 'Shown at the top of the app for everyone in your store.': 'Makikita sa itaas ng app ng lahat ng kasama mo sa tindahan.', 'Save': 'I-save',
   'Connection': 'Koneksyon', 'Online': 'Online', 'Changes waiting to sync': 'Naghihintay i-sync', 'Sync now': 'I-sync ngayon', 'Save backup file': 'Mag-save ng backup',
   'Restore from a backup file': 'I-restore mula sa backup', 'Account': 'Account', 'Log out': 'Mag-logout', 'Demo': 'Demo', 'Load sample store': 'Mag-load ng sample na tindahan',
   'Reset store': 'I-reset ang tindahan', 'Language': 'Wika',
@@ -1741,6 +1767,18 @@ const TL = {
   'Couldn’t reach your store. Check the internet and reopen the app.': 'Hindi maabot ang tindahan mo. Tingnan ang internet at buksan ulit ang app.',
   'Couldn’t load some records. Reopen the page to try again.': 'May mga record na hindi na-load. Buksan ulit ang page.',
   'Can’t reach your store’s records right now.': 'Hindi maabot ang mga record ng tindahan mo ngayon.',
+  'No products yet. Ask the store owner to add them.': 'Wala pang produkto. Sabihan ang may-ari ng tindahan na magdagdag.',
+  'No products yet. Add what you sell, or load a sample store to try things out.': 'Wala pang produkto. Idagdag ang mga paninda mo, o mag-load ng sample na tindahan para masubukan.',
+  'Helpers': 'Mga katulong', 'Add helper': 'Magdagdag ng katulong', 'Owner': 'May-ari', 'Helper': 'Katulong', 'Copy code': 'Kopyahin ang code',
+  'Code copied': 'Nakopya ang code', 'Select the code and copy it': 'Piliin ang code at kopyahin',
+  'Expires in 24 hours. Your helper taps Join a store and types this code.': 'Mag-e-expire sa loob ng 24 oras. Pipindutin ng katulong mo ang Sumali sa tindahan at ita-type ang code na ito.',
+  'Remove this helper?': 'Alisin ang katulong na ito?', 'They can no longer open this store.': 'Hindi na nila mabubuksan ang tindahang ito.',
+  'Delete my account': 'Burahin ang account ko', 'Delete your account and your store?': 'Burahin ang account mo at ang tindahan mo?', 'Delete your account?': 'Burahin ang account mo?',
+  'Save a backup file first. Every record is deleted and your helpers lose access. This can’t be undone.': 'Mag-save muna ng backup. Mabubura ang lahat ng record at mawawalan ng access ang mga katulong mo. Hindi na ito maibabalik.',
+  'You leave this store and your sign-in is removed. This can’t be undone.': 'Aalis ka sa tindahang ito at mabubura ang sign-in mo. Hindi na ito maibabalik.',
+  'Connect to the internet to delete your account.': 'Kumonekta sa internet para mabura ang account mo.',
+  'For your safety, log out and sign in again, then tap Delete my account.': 'Para sa seguridad mo, mag-logout at mag-sign in ulit, tapos pindutin ang Burahin ang account ko.',
+  'Couldn’t delete your account. Try again.': 'Hindi nabura ang account mo. Subukan ulit.',
   'Every change is saved on this phone first, so you can keep selling without internet. Changes upload when you’re back online.': 'Bawat pagbabago ay naka-save muna sa phone na ito, kaya pwedeng magbenta kahit walang internet. Maa-upload ito pagbalik ng internet.'
 };
 const TL_RULES = [
