@@ -6,7 +6,8 @@
     "test": "node --test tests/model.test.mjs",
     "test:rules": "firebase emulators:exec --only firestore \"node --test tests/rules.test.mjs\"",
     "build:ios": "node scripts/build-www.mjs && npx cap sync ios",
-    "test:e2e": "firebase emulators:exec --project demo-tindahan --only auth,firestore \"playwright test\""
+    "test:e2e": "firebase emulators:exec --project demo-tindahan --only auth,firestore \"playwright test\"",
+    "deploy": "node scripts/build-site.mjs && firebase deploy --only hosting,firestore:rules --project tindahan-ph-app"
   },
   "devDependencies": {
     "@capacitor/cli": "6.2.4",

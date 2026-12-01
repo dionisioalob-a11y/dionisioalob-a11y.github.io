@@ -32,13 +32,19 @@ Done once for the whole app, not per store.
 
    Deploy again whenever `firestore.rules` changes.
 
-## Deploy (GitHub Pages)
+## Deploy (Firebase Hosting)
 
-Pushing to `main` runs `.github/workflows/pages.yml`: it runs the model tests, then publishes **only the app files**
-(`index.html`, `sw.js`, `manifest.json`, `privacy.html`, the icons and `.well-known/assetlinks.json`). Docs, tests and
-config in this repo are not on the site. Pages > Build and deployment > Source must be **GitHub Actions**.
-When adding a new file the app needs, add it to the copy step in the workflow **and** to `FILES` in `sw.js`.
-Run `npm run test:e2e` before pushing.
+The app is served from **https://tindahan-ph-app.web.app**. To publish a change:
+
+```
+npm test && npm run test:rules && npm run test:e2e   # or wait for CI to pass on the push
+npm run deploy                                      # builds _site/ and deploys hosting + firestore.rules
+```
+
+`scripts/build-site.mjs` copies only the app files (`index.html`, `sw.js`, `manifest.json`, `privacy.html`, icons,
+`.well-known/assetlinks.json`). When adding a file the app needs, add it there **and** to `FILES` in `sw.js`.
+Pushing to `main` still runs CI (model, rules and browser tests); its Pages job only publishes the redirect from the old
+address (`dionisioalob-a11y.github.io`, files in `redirect/`), whose service worker clears the old cached app.
 
 ## Run locally against the emulators
 
@@ -73,25 +79,23 @@ App Check makes Firestore accept calls only from the real app.
 
 | Placeholder | Where | Value |
 |---|---|---|
-| Pages host | `android/twa-manifest.json` | set to `dionisioalob-a11y.github.io`, app at the root `/` (repo `dionisioalob-a11y.github.io`) |
+| App host | `android/twa-manifest.json` | `tindahan-ph-app.web.app` (Firebase Hosting), app at the root `/` |
 | `privacy@example.com` | `privacy.html` | your real contact email |
 | `REPLACE_WITH_SHA256_FINGERPRINT` | `.well-known/assetlinks.json` | see Android below |
 
 ## Android app (Google Play, Trusted Web Activity)
 
 1. Install: `npm i -g @bubblewrap/cli`. Needs JDK 17 and the Android SDK (Bubblewrap offers to download them).
-2. After the site is deployed, check the config: `npx @bubblewrap/cli validate --url https://dionisioalob-a11y.github.io/`.
-3. From the `android/` folder: `bubblewrap init --manifest https://dionisioalob-a11y.github.io/manifest.json` (or edit
+2. After the site is deployed, check the config: `npx @bubblewrap/cli validate --url https://tindahan-ph-app.web.app/`.
+3. From the `android/` folder: `bubblewrap init --manifest https://tindahan-ph-app.web.app/manifest.json` (or edit
    `twa-manifest.json` and run `bubblewrap update`), then `bubblewrap build`. It makes a signing key
    (`android.keystore`, never commit it) and produces `app-release-bundle.aab`.
 4. Fingerprint. With Play App Signing, take the SHA-256 from Play Console > Setup > App signing
    (the **app signing key** certificate). For a local test build, run `bubblewrap fingerprint`.
    Put it in `.well-known/assetlinks.json`.
-5. **Host root.** Android reads `https://dionisioalob-a11y.github.io/.well-known/assetlinks.json`. This repo
-   is the user site (`dionisioalob-a11y.github.io`), so the file in `.well-known/` here is served there
-   (the deploy workflow copies it into the site).
+5. **Host root.** Android reads `https://tindahan-ph-app.web.app/.well-known/assetlinks.json`; `npm run deploy` publishes it.
 6. Play Console > Create app, upload the `.aab` to an internal testing track first, then production.
-   Privacy policy URL: `https://dionisioalob-a11y.github.io/privacy.html`.
+   Privacy policy URL: `https://tindahan-ph-app.web.app/privacy.html`.
 
 **Play Data safety answers.**
 - Data collected: Personal info (name, email), and App activity / Other user-generated content (store records, customer names, phone numbers, debts).
@@ -128,7 +132,7 @@ The `ios/` Xcode project is in the repo, made on Windows without `pod install`.
 6. `npx cap open ios`. Test on a simulator, then on a real iPhone: Google and Apple sign-in, sell
    offline and close the app then reopen online (it syncs), and Delete my account.
 7. Product > Archive, then Distribute App > App Store Connect. In App Store Connect create the app,
-   add the build to TestFlight first, then submit. Privacy policy URL: `https://dionisioalob-a11y.github.io/privacy.html`.
+   add the build to TestFlight first, then submit. Privacy policy URL: `https://tindahan-ph-app.web.app/privacy.html`.
 
 **App Store privacy labels.**
 - Data linked to the user: Contact info (name, email address), User content (store records, customer

@@ -10,3 +10,4 @@ firebase-debug.log
 .playwright-mcp/
 test-results/
 playwright-report/
+_site/

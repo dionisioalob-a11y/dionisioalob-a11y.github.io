@@ -1,4 +1,4 @@
-# Test, then publish only the app files to GitHub Pages (docs, tests and config stay out of the site).
+# Test on every push to main; then publish the redirect from the old GitHub address to the new one.
 name: Deploy app to Pages
 
 on:
@@ -54,17 +54,17 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
-      - name: Collect the app files
+      # The app lives on Firebase Hosting (https://tindahan-ph-app.web.app, deployed with npm run deploy).
+      # The old GitHub address only serves a redirect and a service worker that clears the old cached app.
+      - name: Collect the redirect site
         run: |
-          mkdir -p _site/.well-known
-          cp index.html sw.js manifest.json privacy.html icon-192.png icon-512.png icon-maskable-512.png _site/
-          cp .well-known/assetlinks.json _site/.well-known/
+          mkdir -p _site
+          cp redirect/index.html redirect/404.html redirect/sw.js _site/
           touch _site/.nojekyll
-          ls -la _site _site/.well-known
+          ls -la _site
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:
           path: _site
-          include-hidden-files: true # .well-known/assetlinks.json (Android app link)
       - id: deployment
         uses: actions/deploy-pages@v5
