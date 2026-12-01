@@ -1200,7 +1200,7 @@ const forgetCart = () => { try { const k = cartKey(); if (k) localStorage.remove
 function stopListeners(){
   unsubs.forEach(u => u()); unsubs = []; pend = {}; lost = 0; unacked.clear();
   Object.assign(S, {products: {}, days: {}, custs: {}, members: {}, storeName: 'Tindahan', pending: 0, pendingSales: 0, cart: {}, disc: 0});
-  savedCart = '';
+  savedCart = ''; oldSales = {};
 }
 // Denied reads mean removal only if the server says our member doc is gone; otherwise keep the cache (unsynced sales).
 let checking = false;
@@ -1304,13 +1304,15 @@ window.addEventListener('offline', () => { S.online = false; emit(); });
 setInterval(() => { if (S.mode === 'store') emit(); }, 60000);
 
 /* ================= Small UI pieces ================= */
+// Names, notes and other text people typed: never translated (Taglish switch or browser translators).
+const U = s => html`<span translate="no">${s}</span>`;
 const Stat = ({v, l, color}) => html`<${Card} size="small"><div class="snum" style=${color ? {color} : null}>${v}</div><div class="slab">${l}</div><//>`;
 const Field = ({label, children, help}) => html`<${Form.Item} label=${label} help=${help} style=${{marginBottom: 12}}>${children}<//>`;
 const Money = props => html`<${InputNumber} className="full" size="large" min=${0} prefix="₱" inputMode="decimal" ...${props} />`;
 const dueTagRaw = (due, bal) => { const st = dueStateRaw(due, bal); if (!st) return null;
   return st === 'over' ? html`<${Tag} color="red">Overdue since ${dueStr(due)}<//>` : st === 'today' ? html`<${Tag} color="orange">Due today<//>` : html`<${Tag} color="gold">Due ${dueStr(due)}<//>`; };
 const dueTag = c => dueTagRaw(c.due, balance(c));
-const payTag = (s, c) => s.voided ? html`<${Tag}>Voided<//>` : s.pay === 'utang' ? html`<${Tag} color="red">Utang${c ? ': ' + c.name : ''}<//>` : s.pay === 'gcash' ? html`<${Tag} color="blue">GCash<//>` : html`<${Tag} color="green">Cash<//>`;
+const payTag = (s, c) => s.voided ? html`<${Tag}>Voided<//>` : s.pay === 'utang' ? html`<${Tag} color="red">Utang${c ? html`: ${U(c.name)}` : ''}<//>` : s.pay === 'gcash' ? html`<${Tag} color="blue">GCash<//>` : html`<${Tag} color="green">Cash<//>`;
 const tabLabel = (Icon, text) => html`<div class="seg"><${Icon} /><span>${text}</span></div>`;
 
 function useHashTab(names, dflt){
@@ -1357,7 +1359,7 @@ function SellView({open}){
     ${view === 'list' ? html`<div class="plist">${f.map(p => {
       const {c, pk, st, cls} = state(p);
       return html`<div key=${p.id} class=${'prow' + cls} role="button" tabIndex="0" onClick=${() => A.add(p.id)} onKeyDown=${e => { if (e.key === 'Enter' || e.key === ' '){ e.preventDefault(); A.add(p.id); } }}>
-        <div class="prow-main"><span class="tile-name">${p.name}</span><span class=${'tile-stock' + (isLow(p) ? ' low' : '')}>${stockLabel(st)}</span></div>
+        <div class="prow-main"><span class="tile-name" translate="no">${p.name}</span><span class=${'tile-stock' + (isLow(p) ? ' low' : '')}>${stockLabel(st)}</span></div>
         ${packBtn(p, pk)}
         <span class="tile-price">${peso(p.price)}</span>
         ${c ? html`<span class="qbadge">${c}</span>` : null}
@@ -1365,7 +1367,7 @@ function SellView({open}){
     })}</div>` : html`<div class="grid">${f.map(p => {
       const {c, pk, st, cls} = state(p);
       return html`<${Card} key=${p.id} className=${'tile' + cls} onClick=${() => A.add(p.id)}>
-        <div style=${{display: 'flex', justifyContent: 'space-between', gap: 6}}><span class="tile-name">${p.name}</span>${c ? html`<span class="qbadge">${c}</span>` : null}</div>
+        <div style=${{display: 'flex', justifyContent: 'space-between', gap: 6}}><span class="tile-name" translate="no">${p.name}</span>${c ? html`<span class="qbadge">${c}</span>` : null}</div>
         <span class="tile-price">${peso(p.price)}</span>
         <span class=${'tile-stock' + (isLow(p) ? ' low' : '')}>${stockLabel(st)}</span>
         ${packBtn(p, pk)}
@@ -1375,16 +1377,39 @@ function SellView({open}){
   </div>`;
 }
 
+// Older months are read from the server on request (the live listener only covers 30 days).
+// Fetched sales are kept so their receipts can open.
+let oldSales = {};
+function useMonthSales(month){
+  const [r, setR] = useState({loading: false, sales: null, error: ''});
+  useEffect(() => {
+    if (!month){ setR({loading: false, sales: null, error: ''}); return; }
+    let live = true; const t0 = month.startOf('month').valueOf(), t1 = month.add(1, 'month').startOf('month').valueOf();
+    setR({loading: true, sales: null, error: ''});
+    col('sales').where('t', '>=', t0).where('t', '<', t1).get({source: 'server'})
+      .then(q => { const ss = docsOf(q).sort((a, b) => b.t - a.t); ss.forEach(s => { oldSales[s.id] = s; }); if (live) setR({loading: false, sales: ss, error: ''}); })
+      .catch(e => { console.error(e); if (live) setR({loading: false, sales: null, error: 'Connect to the internet to see older months.'}); });
+    return () => { live = false; };
+  }, [month && month.valueOf()]);
+  return r;
+}
+const MonthPick = ({value, onChange}) => html`<${DatePicker} picker="month" inputReadOnly placeholder="Pick a month" value=${value} onChange=${onChange}
+  disabledDate=${d => d.isAfter(dayjs(), 'month')} />`;
+
 function SalesView({open}){
-  const all = allSales(), L = all.slice(0, 60);
+  const [month, setMonth] = useState(null);
+  const ms = useMonthSales(month);
+  const all = month ? (ms.sales || []) : allSales(), L = month ? all : all.slice(0, 60);
   return html`<div>
-    <div class="sec-head"><h2>Sales</h2></div>
-    ${L.length ? html`<${Card} className="list-card"><${List} dataSource=${L} renderItem=${s => {
+    <div class="sec-head"><h2>Sales</h2><${MonthPick} value=${month} onChange=${setMonth} /></div>
+    ${month && ms.loading ? html`<div class="loading" style=${{padding: '40px 0'}}><${Spin} /></div>`
+      : month && ms.error ? html`<${Alert} type="warning" showIcon message=${ms.error} />`
+      : L.length ? html`<${Card} className="list-card"><${List} dataSource=${L} pagination=${month && L.length > 50 ? {pageSize: 50, size: 'small', showSizeChanger: false} : false} renderItem=${s => {
       const c = s.cust && S.custs[s.cust];
       return html`<${List.Item} key=${s.id} className=${s.voided ? 'voided' : ''} onClick=${() => open({kind: 'receipt', id: s.id})} extra=${html`<span class="amt">${peso(s.total)}</span>`}>
-        <${List.Item.Meta} title=${summary(s.items || [])} description=${html`<span>${when(s.t)} ${payTag(s, c)}</span>`} />
-      <//>`; }} /><//>` : html`<${Card}><${Empty} description="No sales yet. Make your first sale in Sell." /><//>`}
-    <p class="note">${all.length > 60 ? 'Showing the latest 60 sales from the last 30 days.' : 'Showing sales from the last 30 days.'}</p>
+        <${List.Item.Meta} title=${U(summary(s.items || []))} description=${html`<span>${when(s.t)} ${payTag(s, c)}</span>`} />
+      <//>`; }} /><//>` : html`<${Card}><${Empty} description=${month ? 'No sales in this month.' : 'No sales yet. Make your first sale in Sell.'} /><//>`}
+    <p class="note">${month ? 'Showing all sales in this month.' : all.length > 60 ? 'Showing the latest 60 sales from the last 30 days.' : 'Showing sales from the last 30 days.'}</p>
   </div>`;
 }
 
@@ -1396,7 +1421,7 @@ function StockView({open}){
         html`<${Button} key="m" shape="circle" icon=${html`<${MinusOutlined} />`} aria-label=${'Less ' + p.name} onClick=${() => A.adj(p.id, -1)} />`,
         html`<${Button} key="p" shape="circle" icon=${html`<${PlusOutlined} />`} aria-label=${'More ' + p.name} onClick=${() => A.adj(p.id, 1)} />`,
         canSee('productEdit') && html`<${Button} key="e" icon=${html`<${EditOutlined} />`} onClick=${() => open({kind: 'product', id: p.id})}>Edit<//>`].filter(Boolean)}>
-        <${List.Item.Meta} title=${p.name} description=${html`<span>${peso(p.price)}${hasPack(p) ? html`<span>, ${packName(p)} of ${Math.round(p.packSize)}: ${peso(p.packPrice)}</span>` : null}, <span style=${isLow(p) ? {color: 'var(--red)', fontWeight: 600} : null}>${Math.max(0, +p.stock || 0)} in stock</span></span>`} />
+        <${List.Item.Meta} title=${U(p.name)} description=${html`<span>${peso(p.price)}${hasPack(p) ? html`<span>, ${packName(p)} of ${Math.round(p.packSize)}: ${peso(p.packPrice)}</span>` : null}, <span style=${isLow(p) ? {color: 'var(--red)', fontWeight: 600} : null}>${Math.max(0, +p.stock || 0)} in stock</span></span>`} />
       <//>`} /><//>` : html`<${Card}><${Empty} description="Add your first product to start selling." /><//>`}
   </div>`;
 }
@@ -1412,17 +1437,20 @@ function UtangView({open}){
     <div class="stats"><${Stat} v=${peso(owed)} l="Total owed to you" color="var(--red)" /><${Stat} v=${overdue} l=${overdue === 1 ? 'Customer overdue' : 'Customers overdue'} color=${overdue ? 'var(--red)' : null} /></div>
     ${cs.length ? html`<${Card} className="list-card"><${List} dataSource=${cs} renderItem=${({c, b}) => html`<${List.Item} key=${c.id} onClick=${() => open({kind: 'cust', id: c.id})}
         extra=${html`<span class=${'amt' + (b > 0 ? ' owe' : '')}>${peso(Math.max(0, b))}</span>`}>
-        <${List.Item.Meta} title=${c.name} description=${html`<span>${dueTag(c) || (b > 0 ? 'Has balance' : 'All paid')}</span>`} />
+        <${List.Item.Meta} title=${U(c.name)} description=${html`<span>${dueTag(c) || (b > 0 ? 'Has balance' : 'All paid')}</span>`} />
       <//>`} /><//>` : html`<${Card}><${Empty} description="No customers yet. Add one when someone asks for utang." /><//>`}
   </div>`;
 }
 
 function ReportView(){
   const [rp, setRp] = useState('today');
-  const days = rp === 'today' ? 1 : rp === 'week' ? 7 : 30;
-  const st = new Date(); st.setHours(0, 0, 0, 0); st.setDate(st.getDate() - (days - 1)); const t0 = st.getTime();
-  const ss = allSales().filter(x => !x.voided && x.t >= t0);
-  const pays = Object.values(S.custs).flatMap(c => (c.entries || []).filter(e => e.type === 'bayad' && e.t >= t0));
+  const [month, setMonth] = useState(() => dayjs().subtract(1, 'month'));
+  const ms = useMonthSales(rp === 'pick' ? month : null);
+  let days, t0, t1 = Infinity;
+  if (rp === 'pick'){ t0 = month.startOf('month').valueOf(); t1 = month.add(1, 'month').startOf('month').valueOf(); days = month.daysInMonth(); }
+  else { days = rp === 'today' ? 1 : rp === 'week' ? 7 : 30; const st = new Date(); st.setHours(0, 0, 0, 0); st.setDate(st.getDate() - (days - 1)); t0 = st.getTime(); }
+  const ss = (rp === 'pick' ? (ms.sales || []) : allSales()).filter(x => !x.voided && x.t >= t0 && x.t < t1);
+  const pays = Object.values(S.custs).flatMap(c => (c.entries || []).filter(e => e.type === 'bayad' && e.t >= t0 && e.t < t1));
   const costOf = l => l.cost != null ? l.cost : ((S.products[l.pid] || {}).cost || 0);
   const rev = sum(ss, x => x.total), cogs = sum(ss, x => sum(x.items || [], l => costOf(l) * l.qty));
   const byPay = k => sum(ss.filter(x => x.pay === k), x => x.total);
@@ -1443,7 +1471,10 @@ function ReportView(){
   const owed = sum(Object.values(S.custs), c => Math.max(0, balance(c)));
   return html`<div>
     <div class="sec-head"><h2>Report</h2></div>
-    <${Segmented} block value=${rp} onChange=${setRp} options=${[{value: 'today', label: 'Today'}, {value: 'week', label: '7 days'}, {value: 'month', label: '30 days'}]} style=${{marginBottom: 14}} />
+    <${Segmented} block value=${rp} onChange=${setRp} options=${[{value: 'today', label: 'Today'}, {value: 'week', label: '7 days'}, {value: 'month', label: '30 days'}, {value: 'pick', label: 'Month'}]} style=${{marginBottom: 14}} />
+    ${rp === 'pick' ? html`<div style=${{marginBottom: 14}}><${MonthPick} value=${month} onChange=${d => d && setMonth(d)} /></div>` : null}
+    ${rp === 'pick' && ms.loading ? html`<div class="loading" style=${{padding: '40px 0'}}><${Spin} /></div>` : null}
+    ${rp === 'pick' && ms.error ? html`<${Alert} type="warning" showIcon style=${{marginBottom: 14}} message=${ms.error} />` : null}
     ${bars}
     <div class="stats">
       <${Stat} v=${peso(rev)} l="Sales" />
@@ -1459,10 +1490,10 @@ function ReportView(){
     </div>
     ${hasCost || !canSee('cost') ? null : html`<p class="note" style=${{marginTop: -6}}>Add cost prices in Stock to see profit.</p>`}
     <div class="sub-title">Best sellers</div>
-    ${top.length ? html`<${Card} styles=${{body: {padding: '0 12px'}}}><${List} dataSource=${top} renderItem=${([n, e]) => html`<${List.Item} key=${n} extra=${html`<span class="amt">${peso(e.r)}</span>`}><${List.Item.Meta} title=${n} description=${e.q + ' sold'} /><//>`} /><//>`
+    ${top.length ? html`<${Card} styles=${{body: {padding: '0 12px'}}}><${List} dataSource=${top} renderItem=${([n, e]) => html`<${List.Item} key=${n} extra=${html`<span class="amt">${peso(e.r)}</span>`}><${List.Item.Meta} title=${U(n)} description=${e.q + ' sold'} /><//>`} /><//>`
       : html`<${Card}><${Empty} image=${Empty.PRESENTED_IMAGE_SIMPLE} description="No sales in this period." /><//>`}
     <div class="sub-title">Restock soon</div>
-    ${low.length ? html`<${Card} styles=${{body: {padding: '0 12px'}}}><${List} dataSource=${low} renderItem=${i => html`<${List.Item} key=${i.id} extra=${html`<span class="amt owe">${stockLabel(+i.stock || 0)}</span>`}><${List.Item.Meta} title=${i.name} /><//>`} /><//>`
+    ${low.length ? html`<${Card} styles=${{body: {padding: '0 12px'}}}><${List} dataSource=${low} renderItem=${i => html`<${List.Item} key=${i.id} extra=${html`<span class="amt owe">${stockLabel(+i.stock || 0)}</span>`}><${List.Item.Meta} title=${U(i.name)} /><//>`} /><//>`
       : html`<${Card}><${Empty} image=${Empty.PRESENTED_IMAGE_SIMPLE} description="Everything is stocked." /><//>`}
   </div>`;
 }
@@ -1490,7 +1521,7 @@ function CartSheet({open, close, msg, docked}){
         <${Button} shape="circle" icon=${html`<${MinusOutlined} />`} aria-label="Remove one" onClick=${() => A.chg(l.key, -1)} />
         <b style=${{minWidth: 24, textAlign: 'center'}}>${l.qty}</b>
         <${Button} shape="circle" icon=${html`<${PlusOutlined} />`} aria-label="Add one" onClick=${() => A.chg(l.key, 1)} /></div>`}>
-      <${List.Item.Meta} title=${l.name} description=${l.unit === 'pack' ? peso(l.price) + ' for ' + l.per + ' pcs' : peso(l.price) + ' each'} />
+      <${List.Item.Meta} title=${U(l.name)} description=${l.unit === 'pack' ? peso(l.price) + ' for ' + l.per + ' pcs' : peso(l.price) + ' each'} />
     <//>`} />
     <div class="rline" style=${{marginTop: 10}}><span>Subtotal</span><b>${peso(cartTotal())}</b></div>
     <${Form} layout="vertical" style=${{marginTop: 8}}>
@@ -1520,29 +1551,29 @@ function PickSheet({open, msg}){
   return html`<div>
     <p class="muted" style=${{marginTop: 0}}>Total ${peso(saleTotal())}</p>
     ${cs.length ? html`<${Card} className="list-card"><${List} dataSource=${cs} renderItem=${c => html`<${List.Item} key=${c.id} onClick=${() => go(c.id)} extra=${html`<span class=${'amt' + (balance(c) > 0 ? ' owe' : '')}>${peso(Math.max(0, balance(c)))}</span>`}>
-      <${List.Item.Meta} title=${c.name} description=${balance(c) > 0 ? 'Owes ' + peso(balance(c)) : 'No balance'} /><//>`} /><//>` : null}
+      <${List.Item.Meta} title=${U(c.name)} description=${balance(c) > 0 ? 'Owes ' + peso(balance(c)) : 'No balance'} /><//>`} /><//>` : null}
     <${Form} layout="vertical" style=${{marginTop: 14}}><${Field} label="New customer"><${Input} size="large" placeholder="Name" maxLength=${200} value=${name} onChange=${e => setName(e.target.value)} onPressEnter=${addNew} /><//><//>
     <div class="btnrow" style=${{marginTop: 0}}><${Button} type="primary" size="large" onClick=${addNew}>Add and continue<//><${Button} size="large" onClick=${() => open({kind: 'cart'})}>Back<//></div>
   </div>`;
 }
 
 function ReceiptSheet({id, fresh, close}){
-  const f = findSale(id);
-  if (!f) return html`<${Empty} description="This sale isn’t in the last 30 days." />`;
-  const s = f.s, c = s.cust && S.custs[s.cust];
+  const f = findSale(id), old = !f && oldSales[id];
+  if (!f && !old) return html`<${Empty} description="This sale isn’t in the last 30 days." />`;
+  const s = f ? f.s : old, c = s.cust && S.custs[s.cust];
   const ln = (a, b, bold) => html`<div class=${'rline' + (bold ? ' bold' : '')}><span>${a}</span><span>${b}</span></div>`;
   return html`<div>
     <p class="muted" style=${{margin: '0 0 10px'}}>${new Date(s.t).toLocaleString('en-PH')}${s.voided ? ', voided' : ''}</p>
-    ${(s.items || []).map((l, i) => html`<div key=${i}>${ln(l.qty + ' × ' + l.name, peso(l.qty * l.price))}</div>`)}
+    ${(s.items || []).map((l, i) => html`<div key=${i}>${ln(U(l.qty + ' × ' + l.name), peso(l.qty * l.price))}</div>`)}
     <div class="dash"></div>
     ${s.disc ? html`<div>${ln('Subtotal', peso(s.sub))}${ln('Discount', '−' + peso(s.disc))}</div>` : null}
     ${ln('Total', peso(s.total), true)}
     ${s.pay === 'cash' ? (s.paid != null ? html`<div>${ln('Cash received', peso(s.paid))}${ln('Change', peso(s.change))}</div>` : ln('Paid in cash', ''))
-      : s.pay === 'gcash' ? ln('Paid by GCash', s.ref ? 'Ref ' + s.ref : '') : ln('On utang', c ? c.name : 'customer')}
+      : s.pay === 'gcash' ? ln('Paid by GCash', s.ref ? 'Ref ' + s.ref : '') : ln('On utang', c ? U(c.name) : 'customer')}
     ${S.members[s.by] ? html`<p class="muted" style=${{margin: '10px 0 0'}}>${'Sold by ' + (S.members[s.by].name || S.members[s.by].email || '')}</p>` : null}
     <div class="btnrow">
       ${fresh ? html`<${Button} size="large" style=${{background: 'var(--sun)', color: 'var(--onsun)', border: 0, fontWeight: 700}} onClick=${close}>New sale<//>` : html`<${Button} size="large" onClick=${close}>Close<//>`}
-      ${s.voided || !canSee('void') ? null : html`<${Popconfirm} title="Void this sale?" description=${'The items go back into stock' + (s.pay === 'utang' ? ' and the customer’s utang is reduced' : '') + '. It stays in your history marked as voided.'}
+      ${s.voided || old || !canSee('void') ? null : html`<${Popconfirm} title="Void this sale?" description=${'The items go back into stock' + (s.pay === 'utang' ? ' and the customer’s utang is reduced' : '') + '. It stays in your history marked as voided.'}
           okText="Void sale" cancelText="Keep sale" okButtonProps=${{danger: true}} onConfirm=${() => { A.voidSale(s.id); close(); }}>
         <${Button} size="large" danger>Void sale<//><//>`}
     </div>
@@ -1650,7 +1681,7 @@ function CustSheet({id, open, close, msg}){
     <div class="sub-title">History</div>
     ${es.length ? html`<${List} size="small" dataSource=${es} renderItem=${e => html`<${List.Item} key=${e.id} actions=${!canSee('delete') ? [] : [
         html`<${Popconfirm} key="d" title="Remove this entry?" okText="Remove" cancelText="Keep" okButtonProps=${{danger: true}} onConfirm=${() => A.delEntry(id, e.id)}><${Button} size="small" type="text" icon=${html`<${DeleteOutlined} />`} aria-label="Remove entry" /><//>`]}>
-        <${List.Item.Meta} title=${entryLabel(e)} description=${dateStr(e.t)} />
+        <${List.Item.Meta} title=${e.type === 'utang' && e.note ? U(e.note) : entryLabel(e)} description=${dateStr(e.t)} />
         <span class=${'amt ' + (e.type === 'bayad' ? 'ok' : 'owe')}>${(e.type === 'bayad' ? '−' : '+') + peso(e.amt)}</span>
       <//>`} />` : html`<${Empty} image=${Empty.PRESENTED_IMAGE_SIMPLE} description="No utang records yet." />`}
     ${canSee('delete') ? html`<${Popconfirm} title=${'Delete ' + c.name + '?'} description=${b > 0 ? 'They still owe ' + peso(b) + '. Their whole history will be removed.' : 'Their whole history will be removed.'} okText="Delete" cancelText="Keep" okButtonProps=${{danger: true}} onConfirm=${() => { A.delCust(id); close(); }}>
@@ -1709,7 +1740,7 @@ function SettingsSheet({open, close, msg}){
       <${Input} size="large" maxLength=${100} value=${name} onChange=${e => setName(e.target.value)} onPressEnter=${() => A.setStoreName(name)} /><${Button} size="large" type="primary" onClick=${() => A.setStoreName(name)}>Save<//></div><//><//>
     <div class="sub-title">Helpers</div>
     <${Card} styles=${{body: {padding: '0 12px'}}}><${List} dataSource=${members} renderItem=${m => html`<${List.Item} key=${m.id} actions=${m.role === 'helper' ? [html`<${Popconfirm} title="Remove this helper?" description="They can no longer open this store." okText="Remove" cancelText="Keep" okButtonProps=${{danger: true}} onConfirm=${() => removeMember(m.id)}><${Button} danger>Remove<//><//>`] : []}>
-      <${List.Item.Meta} title=${m.name || m.email || ''} description=${html`<span>${m.email && m.email !== m.name ? m.email + ' ' : ''}<${Tag}>${m.role === 'owner' ? 'Owner' : 'Helper'}<//></span>`} /><//>`} /><//>
+      <${List.Item.Meta} title=${U(m.name || m.email || '')} description=${html`<span>${m.email && m.email !== m.name ? m.email + ' ' : ''}<${Tag}>${m.role === 'owner' ? 'Owner' : 'Helper'}<//></span>`} /><//>`} /><//>
     ${code ? html`<${Card} style=${{marginTop: 10, textAlign: 'center'}}>
       <div class="otp-code" style=${{fontSize: 30}}>${code}</div>
       <p class="muted" style=${{margin: '4px 0 10px'}}>Expires in 24 hours. Your helper taps Join a store and types this code.</p>
@@ -1819,7 +1850,7 @@ function OwnerApp(){
       ${cartBar}
       <${Segmented} block value=${tab} onChange=${setTab} options=${tabs.map(([v, Icon, t]) => ({value: v, label: tabLabel(Icon, t)}))} />
     </div></div>` : !wide && cartBar ? html`<div class="footer"><div class="wrap">${cartBar}</div></div>` : null}
-    <${Drawer} open=${!!shown} onClose=${close} title=${title} destroyOnClose
+    <${Drawer} open=${!!shown} onClose=${close} title=${shown && shown.kind === 'cust' ? U(title) : title} destroyOnClose
       placement=${wide ? 'right' : 'bottom'} width=${wide ? 440 : undefined} height=${wide ? undefined : 'auto'}
       styles=${wide ? undefined : {wrapper: {height: 'auto', maxHeight: '88vh'}, body: {maxHeight: 'calc(88vh - 56px)', overflow: 'auto'}}}>
       ${C ? html`<${C} key=${shown.key} ...${p} />` : null}
@@ -1906,7 +1937,7 @@ function NoStoreScreen(){
 
 /* ================= Language (English / Taglish) ================= */
 const TL = {
-  'Sell': 'Magbenta', 'Tabs': 'Mga tab', 'Tiles': 'Tiles', 'List': 'Listahan', 'Product view': 'Ayos ng produkto', 'Collapse menu': 'Itago ang menu', 'Expand menu': 'Ipakita ang menu', 'Nothing in this sale yet.': 'Wala pang laman ang benta.', 'Sales': 'Benta', 'Stock': 'Stock', 'Utang': 'Utang', 'Report': 'Ulat',
+  'Sell': 'Magbenta', 'Tabs': 'Mga tab', 'Pick a month': 'Pumili ng buwan', 'Month': 'Buwan', 'No sales in this month.': 'Walang benta sa buwang ito.', 'Showing all sales in this month.': 'Lahat ng benta sa buwang ito.', 'Connect to the internet to see older months.': 'Kumonekta sa internet para makita ang mga lumang buwan.', 'Tiles': 'Tiles', 'List': 'Listahan', 'Product view': 'Ayos ng produkto', 'Collapse menu': 'Itago ang menu', 'Expand menu': 'Ipakita ang menu', 'Nothing in this sale yet.': 'Wala pang laman ang benta.', 'Sales': 'Benta', 'Stock': 'Stock', 'Utang': 'Utang', 'Report': 'Ulat',
   'Sales today': 'Benta ngayong araw', 'Saved': 'Naka-save', 'Offline': 'Offline',
   'Search products': 'Hanapin ang produkto', 'Out of stock': 'Ubos na', 'Few left': 'Paubos na', 'In stock': 'Meron pa',
   'Other amount': 'Ibang halaga', 'Current sale': 'Kasalukuyang benta', 'Subtotal': 'Subtotal', 'Discount': 'Discount', 'Total': 'Kabuuan',
@@ -1993,6 +2024,7 @@ function translate(src){
 }
 const SKIP = new Set(['SCRIPT', 'STYLE', 'TEXTAREA', 'INPUT']);
 function trText(node){
+  if (node.parentElement && node.parentElement.closest('[translate="no"]')) return;
   const cur = node.nodeValue;
   const src = node.__tr !== undefined && cur === node.__tr ? node.__orig : cur;
   const out = translate(src);
