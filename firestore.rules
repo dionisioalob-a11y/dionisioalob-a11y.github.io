@@ -18,7 +18,6 @@ service cloud.firestore {
       return !exists(u) || get(u).data.get('store', null) == null;
     }
     function keysIn(keys) { return request.resource.data.keys().hasOnly(keys); }
-    function memberPath(sid) { return /databases/$(database)/documents/stores/$(sid)/members/$(uid()); }
     function onlyKeys(keys) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys); }
 
     match /users/{id} {
@@ -26,11 +25,11 @@ service cloud.firestore {
       // one store per person: store can only be cleared/changed once the old membership is gone
       function oldGone() {
         return resource == null || resource.data.get('store', null) == null
-          || !exists(memberPath(resource.data.store));
+          || !exists(memberDoc(resource.data.store));
       }
       function newOk() {
         return keysIn(['store']) && (request.resource.data.get('store', null) == null
-          || existsAfter(memberPath(request.resource.data.store)));
+          || existsAfter(memberDoc(request.resource.data.store)));
       }
       allow create: if signedIn() && uid() == id && newOk();
       allow update: if signedIn() && uid() == id && newOk()
@@ -114,14 +113,16 @@ service cloud.firestore {
           && saleOk()
           && (isOwner(sid)
               || (request.resource.data.by == uid() && !('voided' in request.resource.data)));
-        allow update: if isOwner(sid) && saleOk();
+        // A sale is voided once: a second void (new vt) is refused, so its stock-return batch fails too.
+        allow update: if isOwner(sid) && saleOk()
+          && (resource.data.get('voided', false) != true || request.resource.data.get('vt', null) == resource.data.get('vt', null));
         allow delete: if isOwner(sid);
       }
 
       match /customers/{id} {
         function custOk() {
           return keysIn(['name', 'phone', 'due', 'reminded'])
-            && str(request.resource.data, 'name') && str(request.resource.data, 'phone') && str(request.resource.data, 'due') && num(request.resource.data, 'reminded');
+            && request.resource.data.name is string && str(request.resource.data, 'name') && str(request.resource.data, 'phone') && str(request.resource.data, 'due') && num(request.resource.data, 'reminded');
         }
         allow read: if isMember(sid);
         allow create: if isMember(sid) && custOk();
@@ -134,7 +135,7 @@ service cloud.firestore {
         function entryOk() {
           let d = request.resource.data;
           return keysIn(['cust', 't', 'type', 'amt', 'note', 'via', 'sale', 'by'])
-            && d.type in ['start', 'utang', 'bayad'] && num(d, 't') && num(d, 'amt')
+            && d.type in ['start', 'utang', 'bayad'] && num(d, 't') && d.amt is number && d.amt >= 0 && d.cust is string
             && str(d, 'cust') && str(d, 'note') && str(d, 'via') && str(d, 'sale') && str(d, 'by');
         }
         allow read: if isMember(sid);

@@ -168,6 +168,77 @@ test('helper joins with a code, sells, and cannot void, edit or see costs', asyn
   await ctx.close();
 });
 
+test('pack sold on utang, then voided: stock and balance go back', async ({page}) => {
+  await newStore(page);
+  const stock0 = await stockOf(page, 'Coffee 3-in-1');
+  await page.evaluate(() => { location.hash = 'utang'; });
+  const row = page.locator('.list-card .ant-list-item', {hasText: 'Mang Jun'});
+  const owed0 = await peso(row.locator('.amt'));
+  await page.evaluate(() => { location.hash = 'sell'; });
+  await page.locator('.tile', {hasText: 'Coffee 3-in-1'}).first().locator('.packbtn').click(); // Tali of 10 for ₱85
+  await page.locator('.cartbtn').click();
+  await page.locator('.ant-drawer-open .ant-segmented-item', {hasText: 'Utang'}).click();
+  await page.getByRole('button', {name: 'Choose customer'}).click();
+  await page.locator('.ant-drawer-open .ant-list-item', {hasText: 'Mang Jun'}).click();
+  await expect(page.locator('.ant-drawer-open .ant-drawer-title')).toHaveText('Sale saved');
+  await page.locator('.ant-drawer-open').getByRole('button', {name: 'Void sale'}).click();
+  await page.locator('.ant-popover').getByRole('button', {name: 'Void sale'}).click();
+  await expect(page.locator('.ant-drawer-open')).toHaveCount(0);
+  await expect.poll(() => stockOf(page, 'Coffee 3-in-1')).toBe(stock0);
+  await page.evaluate(() => { location.hash = 'utang'; });
+  await expect.poll(() => peso(row.locator('.amt'))).toBe(owed0);
+});
+
+test('pack sale takes 10 pieces and adds ₱85 utang', async ({page}) => {
+  await newStore(page);
+  const stock0 = await stockOf(page, 'Coffee 3-in-1');
+  await page.evaluate(() => { location.hash = 'utang'; });
+  const row = page.locator('.list-card .ant-list-item', {hasText: 'Mang Jun'});
+  const owed0 = await peso(row.locator('.amt'));
+  await page.evaluate(() => { location.hash = 'sell'; });
+  await page.locator('.tile', {hasText: 'Coffee 3-in-1'}).first().locator('.packbtn').click();
+  await page.locator('.cartbtn').click();
+  await page.locator('.ant-drawer-open .ant-segmented-item', {hasText: 'Utang'}).click();
+  await page.getByRole('button', {name: 'Choose customer'}).click();
+  await page.locator('.ant-drawer-open .ant-list-item', {hasText: 'Mang Jun'}).click();
+  await closePanel(page);
+  await expect.poll(() => stockOf(page, 'Coffee 3-in-1')).toBe(stock0 - 10);
+  await page.evaluate(() => { location.hash = 'utang'; });
+  await expect.poll(() => peso(row.locator('.amt'))).toBe(owed0 + 85);
+});
+
+test('Sales and the 7-day report load older days on demand', async ({page}) => {
+  await newStore(page); // sample store: sales spread over the last 7 days
+  await page.evaluate(() => { location.hash = 'sales'; });
+  const rows = page.locator('.list-card .ant-list-item-meta-description');
+  await expect(rows.first()).toBeVisible();
+  // Older days show their date ("Nov 28 …"), today's rows start with "Today".
+  await expect.poll(async () => (await rows.allInnerTexts()).some(t => !t.startsWith('Today'))).toBe(true);
+  await page.evaluate(() => { location.hash = 'report'; });
+  await page.locator('.ant-segmented-item', {hasText: '7 days'}).click();
+  await expect(page.locator('.bars > div')).toHaveCount(7);
+  const made = +(await page.locator('.stats .ant-card', {hasText: 'Sales made'}).locator('.snum').innerText());
+  expect(made).toBeGreaterThan(10);
+});
+
+test('restore only into an empty store', async ({page}) => {
+  await newStore(page);
+  const backup = {format: 'tindahan-3', storeName: 'Test Store', entries: [], sales: [],
+    products: [{id: 'soap', name: 'Soap', price: 20, cost: 15, stock: 3, low: 1, packName: '', packSize: 0, packPrice: 0}],
+    customers: [{id: 'ana', name: 'Ana', phone: null, due: null, reminded: null}]};
+  const file = {name: 'good.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(backup))};
+  await page.locator('.pillbtn').click();
+  await page.setInputFiles('#restore-file', file);
+  await expect(page.locator('.ant-message')).toContainText('Reset the store first, then restore.');
+  await page.getByRole('button', {name: 'Reset store'}).click();
+  await page.locator('.ant-popover').getByRole('button', {name: 'Delete everything'}).click();
+  await expect(page.locator('.tile')).toHaveCount(0, {timeout: 20_000});
+  await page.locator('.pillbtn').click();
+  await page.setInputFiles('#restore-file', file);
+  await expect(page.locator('.ant-message')).toContainText('Restored 1 products, 1 customers and 0 sales');
+  await expect(page.locator('.tile', {hasText: 'Soap'})).toHaveCount(1);
+});
+
 test('restore refuses a bad backup and says why', async ({page}) => {
   await newStore(page);
   const backup = {format: 'tindahan-3', storeName: 'Test Store', customers: [], entries: [], sales: [],

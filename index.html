@@ -915,7 +915,7 @@ const parseBackup3 = o => {
 const BACKUP_FIELDS = {
   products: ['Product', {name: 's!', price: 'n', cost: 'n', stock: 'n!', low: 'n', packName: 's', packSize: 'n', packPrice: 'n'}],
   customers: ['Customer', {name: 's!', phone: 's', due: 's', reminded: 'n'}],
-  entries: ['Utang entry', {cust: 's!', t: 'n', type: 's!', amt: 'n', note: 's', via: 's', sale: 's', by: 's'}],
+  entries: ['Utang entry', {cust: 's!', t: 'n', type: 's!', amt: 'n!', note: 's', via: 's', sale: 's', by: 's'}],
   sales: ['Sale', {t: 'n', date: 's', items: 'l', sub: 'n', disc: 'n', total: 'n', pay: 's', cust: 's', paid: 'n', change: 'n', ref: 's', by: 's', voided: 'b', vt: 'n'}]
 };
 const checkBackup3 = b => {
@@ -1065,6 +1065,8 @@ const A = {
     (s.items || []).forEach(i => { if (i.pid && S.products[i.pid]) b.update(ref('products/' + i.pid), {stock: inc(i.qty * (i.per || 1))}); });
     if (s.pay === 'utang' && S.custs[s.cust]) S.custs[s.cust].entries.filter(e => e.sale === id).forEach(e => b.delete(ref('entries/' + e.id)));
     b.commit().catch(fail);
+    // Sales older than today aren't live: update the loaded copy so the list shows the void at once.
+    const old = recent && recent.find(x => x.id === id); if (old){ old.voided = true; old.vt = Date.now(); rebuildDays(); emit(); }
     notify('Sale voided');
   },
   saveProduct(p){ const {id, ...d} = p; ref('products/' + id).set(d, {merge: true}).catch(fail); },
@@ -1149,18 +1151,24 @@ async function resetAll(){
 }
 /* ---------- Backup ---------- */
 // Server read only, for the same reason: a cached read would silently drop sales older than 30 days.
+// All four collections come from the server, so a backup taken before the listeners load is never missing records.
 async function snapshot(){
-  let q;
-  try { q = await col('sales').get({source: 'server'}); } catch (e) { console.error(e); throw userErr('Connect to the internet to save a backup'); }
-  const custs = Object.values(S.custs);
-  return backup3({storeName: S.storeName, products: Object.values(S.products), customers: custs.map(({entries, ...c}) => c), entries: custs.flatMap(c => c.entries), sales: docsOf(q)});
+  let qs;
+  try { qs = await Promise.all(['products', 'customers', 'entries', 'sales'].map(n => col(n).get({source: 'server'}))); }
+  catch (e) { console.error(e); throw userErr('Connect to the internet to save a backup'); }
+  const [products, customers, entries, sales] = qs.map(docsOf);
+  return backup3({storeName: S.storeName, products, customers, entries, sales});
 }
-// Throws on a file that isn't tindahan-3. Writes are queued, not awaited, so restore works offline.
-function restoreData(d){
+// Throws on a file that isn't tindahan-3. Restore only into an empty store: overwriting live records
+// would bring back old stock counts and un-void sales made since the backup.
+async function restoreData(d){
   const b = parseBackup3(d);
   // A bad record would make its whole 500-record batch fail with only "Not allowed": check first, write nothing on problems.
   const probs = checkBackup3(b);
   if (probs.length) throw userErr(`This backup has ${probs.length} problem${probs.length > 1 ? 's' : ''}, so nothing was restored. First: ${probs[0]}`);
+  let anySale;
+  try { anySale = !(await col('sales').limit(1).get({source: 'server'})).empty; } catch (e) { console.error(e); throw userErr('Connect to the internet to restore a backup'); }
+  if (anySale || Object.keys(S.products).length || Object.keys(S.custs).length) throw userErr('Reset the store first, then restore.');
   putAll(b).catch(fail);
   if (b.storeName) A.setStoreName(b.storeName);
   return {p: b.products.length, c: b.customers.length, s: b.sales.length};
@@ -1243,7 +1251,7 @@ const forgetCart = () => { try { const k = cartKey(); if (k) localStorage.remove
 function stopListeners(){
   unsubs.forEach(u => u()); unsubs = []; pend = {}; lost = 0; unacked.clear();
   Object.assign(S, {products: {}, days: {}, custs: {}, members: {}, storeName: 'Tindahan', pending: 0, pendingSales: 0, cart: {}, disc: 0});
-  savedCart = ''; oldSales = {};
+  savedCart = ''; oldSales = {}; liveSales = []; recent = null; recentState = 'idle'; monthCache = {};
 }
 // Denied reads mean removal only if the server says our member doc is gone; otherwise keep the cache (unsynced sales).
 let checking = false;
@@ -1258,6 +1266,18 @@ async function denied(){
 }
 const docsOf = q => q.docs.map(d => ({id: d.id, ...d.data()}));
 const byId = q => Object.fromEntries(docsOf(q).map(x => [x.id, x]));
+const startOfToday = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); };
+// Sales shown in the app = last 30 days (fetched once, on demand) + today's live listener (wins on conflicts).
+let liveSales = [], recent = null, recentState = 'idle', monthCache = {};
+const mergeSales = (...lists) => { const m = {}; lists.forEach(l => (l || []).forEach(x => { m[x.id] = x; })); return Object.values(m); };
+function rebuildDays(){ S.days = daysFromSales(mergeSales(recent, liveSales)); }
+function loadRecent(){
+  if (recent || recentState === 'loading' || !sid) return;
+  recentState = 'loading'; emit();
+  col('sales').where('t', '>=', since30()).get()
+    .then(q => { recent = docsOf(q); recentState = 'done'; rebuildDays(); emit(); })
+    .catch(e => { console.error(e); recentState = 'error'; emit(); });
+}
 const since30 = () => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - 30); return d.getTime(); };
 function openStore(s){
   stopListeners();
@@ -1280,7 +1300,9 @@ function openStore(s){
   on(col('products'), 'products', q => { S.products = byId(q); });
   on(col('customers'), 'customers', q => { customers = docsOf(q); S.custs = custsFromDocs(customers, entries); });
   on(col('entries'), 'entries', q => { entries = docsOf(q); S.custs = custsFromDocs(customers, entries); });
-  on(col('sales').where('t', '>=', since30()), 'sales', q => { S.days = daysFromSales(docsOf(q)); });
+  // Live: today's sales only, so reopening the app costs today's reads, not 30 days' (Firestore re-reads a
+  // listener in full after 30 minutes offline). The last 30 days load on demand, once per session (loadRecent).
+  on(col('sales').where('t', '>=', startOfToday()), 'sales', q => { liveSales = docsOf(q); rebuildDays(); });
 }
 // Own member doc gone (or reads denied): leave the store and wipe this phone's copy of its records.
 async function removed(){
@@ -1428,13 +1450,17 @@ function useMonthSales(month){
   useEffect(() => {
     if (!month){ setR({loading: false, sales: null, error: ''}); return; }
     let live = true; const t0 = month.startOf('month').valueOf(), t1 = month.add(1, 'month').startOf('month').valueOf();
+    if (monthCache[t0]){ setR({loading: false, sales: monthCache[t0], error: ''}); return; } // one read per month per session
     setR({loading: true, sales: null, error: ''});
     col('sales').where('t', '>=', t0).where('t', '<', t1).get({source: 'server'})
-      .then(q => { const ss = docsOf(q).sort((a, b) => b.t - a.t); ss.forEach(s => { oldSales[s.id] = s; }); if (live) setR({loading: false, sales: ss, error: ''}); })
+      .then(q => { const ss = docsOf(q); ss.forEach(s => { oldSales[s.id] = s; }); monthCache[t0] = ss; if (live) setR({loading: false, sales: ss, error: ''}); })
       .catch(e => { console.error(e); if (live) setR({loading: false, sales: null, error: 'Connect to the internet to see older months.'}); });
     return () => { live = false; };
   }, [month && month.valueOf()]);
-  return r;
+  if (!month || !r.sales) return r;
+  // Sales made (or voided) since the month was fetched come from the live data.
+  const t0 = month.startOf('month').valueOf(), t1 = month.add(1, 'month').startOf('month').valueOf();
+  return {...r, sales: mergeSales(r.sales, allSales().filter(x => x.t >= t0 && x.t < t1)).sort((a, b) => b.t - a.t)};
 }
 const MonthPick = ({value, onChange}) => html`<${DatePicker} picker="month" inputReadOnly placeholder="Pick a month" value=${value} onChange=${onChange}
   disabledDate=${d => d.isAfter(dayjs(), 'month')} />`;
@@ -1442,11 +1468,14 @@ const MonthPick = ({value, onChange}) => html`<${DatePicker} picker="month" inpu
 function SalesView({open}){
   const [month, setMonth] = useState(null);
   const ms = useMonthSales(month);
+  useEffect(() => { if (!month) loadRecent(); }, [!month]);
+  const waiting = !month && recentState === 'loading';
   const all = month ? (ms.sales || []) : allSales(), L = month ? all : all.slice(0, 60);
   return html`<div>
     <div class="sec-head"><h2>Sales</h2><${MonthPick} value=${month} onChange=${setMonth} /></div>
-    ${month && ms.loading ? html`<div class="loading" style=${{padding: '40px 0'}}><${Spin} /></div>`
+    ${(month && ms.loading) || waiting ? html`<div class="loading" style=${{padding: '40px 0'}}><${Spin} /></div>`
       : month && ms.error ? html`<${Alert} type="warning" showIcon message=${ms.error} />`
+      : !month && recentState === 'error' ? html`<${Alert} type="warning" showIcon message="Connect to the internet to see the last 30 days." />`
       : L.length ? html`<${Card} className="list-card"><${List} dataSource=${L} pagination=${month && L.length > 50 ? {pageSize: 50, size: 'small', showSizeChanger: false} : false} renderItem=${s => {
       const c = s.cust && S.custs[s.cust];
       return html`<${List.Item} key=${s.id} className=${s.voided ? 'voided' : ''} onClick=${() => open({kind: 'receipt', id: s.id})} extra=${html`<span class="amt">${peso(s.total)}</span>`}>
@@ -1464,7 +1493,7 @@ function StockView({open}){
         html`<${Button} key="m" shape="circle" icon=${html`<${MinusOutlined} />`} aria-label=${'Less ' + p.name} onClick=${() => A.adj(p.id, -1)} />`,
         html`<${Button} key="p" shape="circle" icon=${html`<${PlusOutlined} />`} aria-label=${'More ' + p.name} onClick=${() => A.adj(p.id, 1)} />`,
         canSee('productEdit') && html`<${Button} key="e" icon=${html`<${EditOutlined} />`} onClick=${() => open({kind: 'product', id: p.id})}>Edit<//>`].filter(Boolean)}>
-        <${List.Item.Meta} title=${U(p.name)} description=${html`<span>${peso(p.price)}${hasPack(p) ? html`<span>, ${packName(p)} of ${Math.round(p.packSize)}: ${peso(p.packPrice)}</span>` : null}, <span style=${isLow(p) ? {color: 'var(--red)', fontWeight: 600} : null}>${Math.max(0, +p.stock || 0)} in stock</span></span>`} />
+        <${List.Item.Meta} title=${U(p.name)} description=${html`<span>${peso(p.price)}${hasPack(p) ? html`<span>, ${packName(p)} of ${Math.round(p.packSize)}: ${peso(p.packPrice)}</span>` : null}, <span style=${isLow(p) ? {color: 'var(--red)', fontWeight: 600} : null}>${+p.stock || 0} in stock</span></span>`} />
       <//>`} /><//>` : html`<${Card}><${Empty} description="Add your first product to start selling." /><//>`}
   </div>`;
 }
@@ -1489,6 +1518,7 @@ function ReportView(){
   const [rp, setRp] = useState('today');
   const [month, setMonth] = useState(() => dayjs().subtract(1, 'month'));
   const ms = useMonthSales(rp === 'pick' ? month : null);
+  useEffect(() => { if (rp === 'week' || rp === 'month') loadRecent(); }, [rp]);
   let days, t0, t1 = Infinity;
   if (rp === 'pick'){ t0 = month.startOf('month').valueOf(); t1 = month.add(1, 'month').startOf('month').valueOf(); days = month.daysInMonth(); }
   else { days = rp === 'today' ? 1 : rp === 'week' ? 7 : 30; const st = new Date(); st.setHours(0, 0, 0, 0); st.setDate(st.getDate() - (days - 1)); t0 = st.getTime(); }
@@ -1516,6 +1546,8 @@ function ReportView(){
     <div class="sec-head"><h2>Report</h2></div>
     <${Segmented} block value=${rp} onChange=${setRp} options=${[{value: 'today', label: 'Today'}, {value: 'week', label: '7 days'}, {value: 'month', label: '30 days'}, {value: 'pick', label: 'Month'}]} style=${{marginBottom: 14}} />
     ${rp === 'pick' ? html`<div style=${{marginBottom: 14}}><${MonthPick} value=${month} onChange=${d => d && setMonth(d)} /></div>` : null}
+    ${(rp === 'week' || rp === 'month') && recentState === 'loading' ? html`<div class="loading" style=${{padding: '40px 0'}}><${Spin} /></div>` : null}
+    ${(rp === 'week' || rp === 'month') && recentState === 'error' ? html`<${Alert} type="warning" showIcon style=${{marginBottom: 14}} message="Connect to the internet to see the last 30 days." />` : null}
     ${rp === 'pick' && ms.loading ? html`<div class="loading" style=${{padding: '40px 0'}}><${Spin} /></div>` : null}
     ${rp === 'pick' && ms.error ? html`<${Alert} type="warning" showIcon style=${{marginBottom: 14}} message=${ms.error} />` : null}
     ${bars}
@@ -1667,7 +1699,9 @@ function ProductSheet({id, close, msg}){
 
 function NewCustSheet({open, close, msg}){
   const [f, setF] = useState({name: '', phone: '', start: null});
-  const save = () => { const n = f.name.trim(); if (!n) return msg('Enter a name'); open({kind: 'cust', id: A.addCust({name: n, phone: f.phone, start: f.start})}); };
+  const save = () => { const n = f.name.trim(); if (!n) return msg('Enter a name');
+    if (Object.values(S.custs).some(c => c.name.toLowerCase() === n.toLowerCase())) return msg('A customer with this name already exists');
+    open({kind: 'cust', id: A.addCust({name: n, phone: f.phone, start: f.start})}); };
   return html`<div>
     <${Form} layout="vertical">
       <${Field} label="Name"><${Input} size="large" autoFocus maxLength=${200} value=${f.name} onChange=${e => setF({...f, name: e.target.value})} /><//>
@@ -1772,7 +1806,7 @@ function SettingsSheet({open, close, msg}){
   const restore = file => {
     if (!file) return;
     const r = new FileReader();
-    r.onload = () => { try { const n = restoreData(JSON.parse(r.result)); close(); msg(`Restored ${n.p} products, ${n.c} customers and ${n.s} sales`); } catch (e) { msg(e && e.user ? e.message : 'That file is not a Tindahan backup'); } };
+    r.onload = async () => { try { const n = await restoreData(JSON.parse(r.result)); close(); msg(`Restored ${n.p} products, ${n.c} customers and ${n.s} sales`); } catch (e) { msg(e && e.user ? e.message : 'That file is not a Tindahan backup'); } };
     r.readAsText(file);
   };
   const [code, setCode] = useState(null);
@@ -1796,7 +1830,7 @@ function SettingsSheet({open, close, msg}){
     <p class="muted" style=${{marginTop: 0}}>Every change is saved on this phone first, so you can keep selling without internet. Changes upload when you’re back online.</p>
     <div class="btnrow"><${Button} size="large" type="primary" onClick=${saveBackup}>Save backup file<//></div>
     <div style=${{marginTop: 10}}>
-      <${Popconfirm} title="Restore from a backup file?" description="Records in the file are added, and matching ones are replaced." okText="Choose file" cancelText="Cancel" onConfirm=${() => document.getElementById('restore-file').click()}>
+      <${Popconfirm} title="Restore from a backup file?" description="Only into an empty store: use Reset store first." okText="Choose file" cancelText="Cancel" onConfirm=${() => document.getElementById('restore-file').click()}>
         <label class="filebtn" onClick=${e => e.preventDefault()}>Restore from a backup file<//>
       <//>
       <input id="restore-file" type="file" accept=".json,application/json" style=${{display: 'none'}} onChange=${e => { restore(e.target.files[0]); e.target.value = ''; }} />
@@ -1994,10 +2028,10 @@ function NoStoreScreen(){
 
 /* ================= Language (English / Taglish) ================= */
 const TL = {
-  'Sell': 'Magbenta', 'Tabs': 'Mga tab', 'Settings': 'Settings', 'Pick a month': 'Pumili ng buwan', 'Month': 'Buwan', 'No sales in this month.': 'Walang benta sa buwang ito.', 'Showing all sales in this month.': 'Lahat ng benta sa buwang ito.', 'Connect to the internet to see older months.': 'Kumonekta sa internet para makita ang mga lumang buwan.', 'Tiles': 'Tiles', 'List': 'Listahan', 'Product view': 'Ayos ng produkto', 'Collapse menu': 'Itago ang menu', 'Expand menu': 'Ipakita ang menu', 'Nothing in this sale yet.': 'Wala pang laman ang benta.', 'Sales': 'Benta', 'Stock': 'Stock', 'Utang': 'Utang', 'Report': 'Ulat',
+  'Sell': 'Magbenta', 'Tabs': 'Mga tab', 'Connect to the internet to see the last 30 days.': 'Kumonekta sa internet para makita ang nakaraang 30 araw.', 'A customer with this name already exists': 'May suki nang ganitong pangalan', 'Reset the store first, then restore.': 'I-reset muna ang tindahan bago mag-restore.', 'Connect to the internet to restore a backup': 'Kumonekta sa internet para mag-restore', 'Only into an empty store: use Reset store first.': 'Sa walang laman na tindahan lang: i-reset muna ang tindahan.', 'Settings': 'Settings', 'Pick a month': 'Pumili ng buwan', 'Month': 'Buwan', 'No sales in this month.': 'Walang benta sa buwang ito.', 'Showing all sales in this month.': 'Lahat ng benta sa buwang ito.', 'Connect to the internet to see older months.': 'Kumonekta sa internet para makita ang mga lumang buwan.', 'Tiles': 'Tiles', 'List': 'Listahan', 'Product view': 'Ayos ng produkto', 'Collapse menu': 'Itago ang menu', 'Expand menu': 'Ipakita ang menu', 'Nothing in this sale yet.': 'Wala pang laman ang benta.', 'Sales': 'Benta', 'Stock': 'Stock', 'Utang': 'Utang', 'Report': 'Ulat',
   'Sales today': 'Benta ngayong araw', 'Saved': 'Naka-save', 'Offline': 'Offline',
-  'Search products': 'Hanapin ang produkto', 'Out of stock': 'Ubos na', 'Few left': 'Paubos na', 'In stock': 'Meron pa',
-  'Other amount': 'Ibang halaga', 'Current sale': 'Kasalukuyang benta', 'Subtotal': 'Subtotal', 'Discount': 'Discount', 'Total': 'Kabuuan',
+  'Search products': 'Hanapin ang produkto', 'Out of stock': 'Ubos na', 
+  'Current sale': 'Kasalukuyang benta', 'Subtotal': 'Subtotal', 'Discount': 'Discount', 'Total': 'Kabuuan',
   'Payment': 'Bayad', 'Cash received': 'Perang tinanggap', 'Change': 'Sukli', 'Optional': 'Opsyonal',
   'Complete cash sale': 'Tapusin ang benta (cash)', 'Complete GCash sale': 'Tapusin ang benta (GCash)', 'Choose customer': 'Piliin ang suki',
   'Keep selling': 'Magbenta pa', 'Clear sale': 'I-clear ang benta', 'Next, choose who’s taking it on utang.': 'Susunod, piliin kung sino ang mangungutang.',
@@ -2022,7 +2056,7 @@ const TL = {
   'Edit the message if you like, then send it by text or copy it to Messenger.': 'Pwedeng i-edit ang mensahe, tapos i-text o kopyahin papuntang Messenger.',
   'Send by text': 'I-text', 'Copy message': 'Kopyahin', 'Add their phone number to send it by text.': 'Ilagay ang numero nila para ma-text.',
   'Starting balance (optional)': 'Dating utang (opsyonal)', 'Utang they already had before using the app.': 'Utang nila bago gamitin ang app.', 'Phone (optional)': 'Numero (opsyonal)', 'Save customer': 'I-save ang suki',
-  'Today ': 'Ngayon ', '7 days': '7 araw', '30 days': '30 araw', 'Profit': 'Tubo', 'Sales made': 'Bilang ng benta', 'Average sale': 'Karaniwang benta',
+  '7 days': '7 araw', '30 days': '30 araw', 'Profit': 'Tubo', 'Sales made': 'Bilang ng benta', 'Average sale': 'Karaniwang benta',
   'Cash in (sales and payments)': 'Pumasok na cash', 'GCash in (sales and payments)': 'Pumasok sa GCash', 'New utang given': 'Bagong utang', 'Utang collected': 'Nasingil na utang',
   'Total utang owed': 'Kabuuang utang', 'Stock value at cost': 'Halaga ng stock (puhunan)', 'Best sellers': 'Pinakamabenta', 'Restock soon': 'Kailangang mag-restock',
   'Everything is stocked.': 'Kumpleto ang stock.', 'No sales in this period.': 'Walang benta sa panahong ito.', 'Add cost prices in Stock to see profit.': 'Ilagay ang puhunan sa Stock para makita ang tubo.',

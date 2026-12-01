@@ -167,3 +167,13 @@ test('join batch without users doc fails', () => {
   b.update(doc(d, 'invites', 'GOODCODE'), { used: 'X' });
   return assertFails(b.commit());
 });
+
+// Audit 2: records the app can't display must be refused, and a sale can't be voided twice.
+test('helper cannot create a customer without a name', () => assertFails(setDoc(doc(db('H'), S, 'customers', 'noname'), { phone: null })));
+test('helper cannot create an entry without an amount', () => assertFails(setDoc(doc(db('H'), S, 'entries', 'noamt'), { cust: 'c1', t: 1, type: 'bayad', by: 'H' })));
+test('helper cannot create an entry with a negative amount', () => assertFails(setDoc(doc(db('H'), S, 'entries', 'negamt'), { cust: 'c1', t: 1, type: 'bayad', amt: -5, by: 'H' })));
+test('entry with amount 0 is allowed (fully discounted utang sale)', () => assertSucceeds(setDoc(doc(db('H'), S, 'entries', 'zero'), { cust: 'c1', t: 1, type: 'utang', amt: 0, note: null, via: null, sale: null, by: 'H' })));
+test('a voided sale cannot be voided again', async () => {
+  await assertSucceeds(updateDoc(doc(db('O'), S, 'sales', 'a1'), { voided: true, vt: 1 }));
+  await assertFails(updateDoc(doc(db('O'), S, 'sales', 'a1'), { voided: true, vt: 2 }));
+});
