@@ -5,11 +5,13 @@
   "scripts": {
     "test": "node --test tests/model.test.mjs",
     "test:rules": "firebase emulators:exec --only firestore \"node --test tests/rules.test.mjs\"",
-    "build:ios": "node scripts/build-www.mjs && npx cap sync ios"
+    "build:ios": "node scripts/build-www.mjs && npx cap sync ios",
+    "test:e2e": "firebase emulators:exec --project demo-tindahan --only auth,firestore \"playwright test\""
   },
   "devDependencies": {
     "@capacitor/cli": "6.2.4",
     "@firebase/rules-unit-testing": "^3.0.4",
+    "@playwright/test": "1.65.1",
     "firebase": "10.14.1",
     "firebase-tools": "13"
   },

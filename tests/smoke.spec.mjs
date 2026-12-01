@@ -1,0 +1,125 @@
+// End-to-end smoke test: the real app on localhost, the Auth and Firestore emulators behind it.
+// Each test signs up a fresh owner, creates a store and loads the sample store.
+import {test, expect} from '@playwright/test';
+
+const PHONE = {width: 390, height: 844}, LAPTOP = {width: 1440, height: 860};
+
+async function newStore(page, {size = PHONE, lang = 'en'} = {}){
+  await page.addInitScript(l => { try { localStorage.setItem('tindahan-lang', l); } catch (e) {} }, lang);
+  await page.setViewportSize(size);
+  await page.goto('/');
+  await page.waitForFunction(() => window.firebase && firebase.auth);
+  const email = `owner-${Date.now()}-${Math.random().toString(36).slice(2, 7)}@test.dev`;
+  await page.evaluate(async e => { const c = await firebase.auth().createUserWithEmailAndPassword(e, 'secret123'); await c.user.updateProfile({displayName: 'Owner'}); }, email);
+  await page.getByRole('button', {name: lang === 'en' ? 'Create my store' : 'Gumawa ng tindahan ko'}).click();
+  await page.getByRole('textbox').first().fill('Test Store');
+  await page.keyboard.press('Enter');
+  await page.getByRole('button', {name: lang === 'en' ? 'Load sample store' : 'Mag-load ng sample na tindahan'}).click();
+  await expect(page.locator('.tile').first()).toBeVisible();
+  // The emulator's own warning bar covers the bottom of the screen.
+  await page.addStyleTag({content: '.firebase-emulator-warning{display:none!important}'});
+}
+const stockOf = async (page, name) => +(await page.locator('.tile', {hasText: name}).first().locator('.tile-stock').innerText()).match(/\d+/)[0];
+const peso = async loc => +(await loc.innerText()).replace(/[^\d.]/g, '');
+const closePanel = page => page.locator('.ant-drawer-open').getByRole('button', {name: /New sale|Close/}).first().click();
+
+test('cash sale lowers stock and adds to today; void puts it back', async ({page}) => {
+  await newStore(page);
+  const stock0 = await stockOf(page, 'Egg'), today0 = await peso(page.locator('.htotal'));
+  await page.locator('.tile', {hasText: 'Egg'}).first().click();
+  await page.locator('.tile', {hasText: 'Egg'}).first().click();
+  await page.locator('.cartbtn').click();
+  await page.getByRole('button', {name: 'Complete cash sale'}).click();
+  await expect(page.locator('.ant-drawer-open .ant-drawer-title')).toHaveText('Sale saved');
+  await closePanel(page);
+  expect(await stockOf(page, 'Egg')).toBe(stock0 - 2);
+  await expect.poll(() => peso(page.locator('.htotal'))).toBe(today0 + 20);
+
+  await page.evaluate(() => { location.hash = 'sales'; });
+  await page.locator('.list-card .ant-list-item').first().click();
+  await page.locator('.ant-drawer-open').getByRole('button', {name: 'Void sale'}).click();
+  await page.locator('.ant-popover').getByRole('button', {name: 'Void sale'}).click();
+  await page.evaluate(() => { location.hash = 'sell'; });
+  await expect.poll(() => stockOf(page, 'Egg')).toBe(stock0);
+  await expect.poll(() => peso(page.locator('.htotal'))).toBe(today0);
+});
+
+test('utang sale adds to the customer balance', async ({page}) => {
+  await newStore(page);
+  await page.evaluate(() => { location.hash = 'utang'; });
+  const row = page.locator('.list-card .ant-list-item', {hasText: 'Mang Jun'});
+  const owed0 = await peso(row.locator('.amt'));
+  await page.evaluate(() => { location.hash = 'sell'; });
+  await page.locator('.tile', {hasText: 'Rice'}).first().click();
+  await page.locator('.cartbtn').click();
+  await page.locator('.ant-drawer-open .ant-segmented-item', {hasText: 'Utang'}).click();
+  await page.getByRole('button', {name: 'Choose customer'}).click();
+  await page.locator('.ant-drawer-open .ant-list-item', {hasText: 'Mang Jun'}).click();
+  await expect(page.locator('.ant-drawer-open .ant-drawer-title')).toHaveText('Sale saved');
+  await closePanel(page);
+  await page.evaluate(() => { location.hash = 'utang'; });
+  await expect.poll(() => peso(row.locator('.amt'))).toBe(owed0 + 58);
+});
+
+test('offline sale counts as one sale waiting, then syncs', async ({page, context}) => {
+  await newStore(page);
+  await expect(page.locator('.pillbtn')).toHaveText('Saved');
+  await context.setOffline(true);
+  await page.locator('.tile', {hasText: 'Candy'}).first().click();
+  await page.locator('.cartbtn').click();
+  await page.getByRole('button', {name: 'Complete cash sale'}).click();
+  await closePanel(page);
+  await expect(page.locator('.pillbtn')).toHaveText('Offline, 1 sale waiting');
+  await context.setOffline(false);
+  await expect(page.locator('.pillbtn')).toHaveText('Saved', {timeout: 30_000});
+});
+
+test('the current sale survives a reload', async ({page}) => {
+  await newStore(page);
+  await page.locator('.tile', {hasText: 'Egg'}).first().click();
+  await page.locator('.tile', {hasText: 'Rice'}).first().click();
+  await expect(page.locator('.cartbtn')).toContainText('2 items');
+  await page.reload();
+  await expect(page.locator('.cartbtn')).toContainText('2 items');
+});
+
+test('laptop: nav rail, docked sale, receipt on the right, Escape closes it', async ({page}) => {
+  await newStore(page, {size: LAPTOP});
+  await expect(page.locator('nav.rail')).toBeVisible();
+  await expect(page.locator('.footer')).toHaveCount(0);
+  await page.locator('.tile', {hasText: 'Egg'}).first().click();
+  await expect(page.locator('.dock')).toContainText('Egg');
+  await page.locator('.dock').getByRole('button', {name: 'Complete cash sale'}).click();
+  await expect(page.locator('.ant-drawer-open.ant-drawer-right .ant-drawer-title')).toHaveText('Sale saved');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.ant-drawer-open')).toHaveCount(0);
+  await expect(page.locator('.dock')).toContainText('Nothing in this sale yet.');
+});
+
+test('phone: Escape closes the receipt that replaced the cart panel', async ({page}) => {
+  await newStore(page);
+  await page.locator('.tile', {hasText: 'Egg'}).first().click();
+  await page.locator('.cartbtn').click();
+  await page.getByRole('button', {name: 'Complete cash sale'}).click();
+  await expect(page.locator('.ant-drawer-open .ant-drawer-title')).toHaveText('Sale saved');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.ant-drawer-open')).toHaveCount(0);
+});
+
+test('typed names are never translated', async ({page}) => {
+  await newStore(page, {lang: 'tl'});
+  await page.evaluate(async () => {
+    const db = firebase.firestore(), u = firebase.auth().currentUser, sid = (await db.doc('users/' + u.uid).get()).data().store;
+    await db.doc(`stores/${sid}/products/cash`).set({name: 'Cash', price: 5, cost: 3, stock: 9, low: 5, packName: '', packSize: 0, packPrice: 0});
+  });
+  await expect(page.locator('.tile-name', {hasText: /^Cash$/})).toHaveCount(1);
+});
+
+test('restore refuses a bad backup and says why', async ({page}) => {
+  await newStore(page);
+  const backup = {format: 'tindahan-3', storeName: 'Test Store', customers: [], entries: [], sales: [],
+    products: [{id: 'p1', name: 'Soap', price: 'twenty', cost: 1, stock: 3, low: 1, packName: '', packSize: 0, packPrice: 0}]};
+  await page.locator('.pillbtn').click();
+  await page.setInputFiles('#restore-file', {name: 'bad.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(backup))});
+  await expect(page.locator('.ant-message')).toContainText('This backup has 1 problem, so nothing was restored. First: Product "Soap": price must be a number');
+});

@@ -897,6 +897,33 @@ const parseBackup3 = o => {
   const ok = named => a => (Array.isArray(a) ? a : []).filter(x => x && x.id && (!named || x.name));
   return {storeName: o.storeName || '', products: ok(true)(o.products), customers: ok(true)(o.customers), entries: ok(false)(o.entries), sales: ok(false)(o.sales)};
 };
+// Same field lists and types as firestore.rules, so a restore is checked before anything is written.
+// s = text up to 200 or null, n = number or null, b = true/false, l = list of up to 100; ! = required.
+const BACKUP_FIELDS = {
+  products: ['Product', {name: 's!', price: 'n', cost: 'n', stock: 'n!', low: 'n', packName: 's', packSize: 'n', packPrice: 'n'}],
+  customers: ['Customer', {name: 's!', phone: 's', due: 's', reminded: 'n'}],
+  entries: ['Utang entry', {cust: 's!', t: 'n', type: 's!', amt: 'n', note: 's', via: 's', sale: 's', by: 's'}],
+  sales: ['Sale', {t: 'n', date: 's', items: 'l', sub: 'n', disc: 'n', total: 'n', pay: 's', cust: 's', paid: 'n', change: 'n', ref: 's', by: 's', voided: 'b', vt: 'n'}]
+};
+const checkBackup3 = b => {
+  const out = [];
+  for (const [coll, [label, spec]] of Object.entries(BACKUP_FIELDS)) for (const r of b[coll] || []){
+    const who = `${label} "${String(r.name || r.id).slice(0, 40)}"`;
+    for (const k of Object.keys(r)) if (k !== 'id' && !spec[k]) out.push(`${who}: field "${k}" is not allowed`);
+    for (const [k, t] of Object.entries(spec)){
+      const v = r[k], need = t.endsWith('!');
+      if (v == null){ if (need) out.push(`${who}: ${k} is missing`); continue; }
+      if (t[0] === 's' && typeof v !== 'string') out.push(`${who}: ${k} must be text`);
+      else if (t[0] === 's' && v.length > 200) out.push(`${who}: ${k} is too long (over 200 characters)`);
+      else if (t[0] === 'n' && !(typeof v === 'number' && isFinite(v))) out.push(`${who}: ${k} must be a number`);
+      else if (t[0] === 'b' && typeof v !== 'boolean') out.push(`${who}: ${k} must be true or false`);
+      else if (t[0] === 'l' && !Array.isArray(v)) out.push(`${who}: ${k} must be a list`);
+      else if (t[0] === 'l' && v.length > 100) out.push(`${who}: has more than 100 items`);
+    }
+    if (coll === 'entries' && r.type != null && !['start', 'utang', 'bayad'].includes(r.type)) out.push(`${who}: type must be start, utang or bayad`);
+  }
+  return out;
+};
 const chunk = (arr, n = 500) => { const out = []; for (let i = 0; i < arr.length; i += n) out.push(arr.slice(i, i + n)); return out; };
 /* MODEL:END */
 
@@ -1118,6 +1145,9 @@ async function snapshot(){
 // Throws on a file that isn't tindahan-3. Writes are queued, not awaited, so restore works offline.
 function restoreData(d){
   const b = parseBackup3(d);
+  // A bad record would make its whole 500-record batch fail with only "Not allowed": check first, write nothing on problems.
+  const probs = checkBackup3(b);
+  if (probs.length) throw userErr(`This backup has ${probs.length} problem${probs.length > 1 ? 's' : ''}, so nothing was restored. First: ${probs[0]}`);
   putAll(b).catch(fail);
   if (b.storeName) A.setStoreName(b.storeName);
   return {p: b.products.length, c: b.customers.length, s: b.sales.length};
@@ -1729,7 +1759,7 @@ function SettingsSheet({open, close, msg}){
   const restore = file => {
     if (!file) return;
     const r = new FileReader();
-    r.onload = () => { try { const n = restoreData(JSON.parse(r.result)); close(); msg(`Restored ${n.p} products, ${n.c} customers and ${n.s} sales`); } catch (e) { msg('That file is not a Tindahan backup'); } };
+    r.onload = () => { try { const n = restoreData(JSON.parse(r.result)); close(); msg(`Restored ${n.p} products, ${n.c} customers and ${n.s} sales`); } catch (e) { msg(e && e.user ? e.message : 'That file is not a Tindahan backup'); } };
     r.readAsText(file);
   };
   const [code, setCode] = useState(null);
@@ -1800,6 +1830,13 @@ function OwnerApp(){
   const [sheet, setSheet] = useState(null);
   const open = s => setSheet({...s, key: newId()});
   const close = () => setSheet(null);
+  // Escape closes the open panel even when focus stayed outside it (e.g. after a sale opens the receipt).
+  // Popconfirms inside handle their own Escape first.
+  useEffect(() => {
+    if (!sheet) return;
+    const h = e => { if (e.key === 'Escape' && !e.defaultPrevented && !document.querySelector('.ant-popover:not(.ant-popover-hidden)')) setSheet(null); };
+    window.addEventListener('keydown', h); return () => window.removeEventListener('keydown', h);
+  }, [!!sheet]);
   const n = sum(cartLines(), l => l.qty);
   const ns = S.pendingSales, sales = ns + ' sale' + (ns > 1 ? 's' : '');
   const status = !S.pending ? 'Saved' : S.online ? (ns ? `Syncing ${sales}…` : 'Syncing…') : (ns ? `Offline, ${sales} waiting` : 'Offline, changes waiting');
@@ -2008,6 +2045,7 @@ const TL_RULES = [
   [/^(\d+) left$/, '$1 na lang'], [/^(\d+) sold$/, '$1 ang nabenta'], [/^Owes (.+)$/, 'May utang na $1'], [/^Total (₱.+)$/, 'Kabuuan $1'],
   [/^No more stock for (.+)$/, 'Wala nang stock ng $1'], [/^Delete (.+)\?$/, 'Burahin ang $1?'],
   [/^Payment saved, (.+)$/, 'Na-save ang bayad, $1'], [/^GCash payment saved, (.+)$/, 'Na-save ang bayad sa GCash, $1'], [/^Added (.+) utang$/, 'Nadagdag ang $1 na utang'],
+  [/^This backup has (\d+) problems?, so nothing was restored\. First: (.+)$/, 'May $1 problema ang backup, kaya walang na-restore. Una: $2'],
   [/^Offline, (\d+) sales? waiting$/, 'Offline, $1 benta ang naghihintay'], [/^Syncing (\d+) sales?…$/, 'Nagsi-sync ng $1 benta…'], [/^(\d+) sales?$/, '$1 benta'], [/^Logged in as (.+)\.$/, 'Naka-login bilang $1.'],
 [/^Check (.+) for the sign-in link\.$/, 'Tingnan ang $1 para sa sign-in link.'],
   [/^You were removed from (.+)\. (\d+) changes were not saved\.$/, 'Inalis ka na sa $1. $2 pagbabago ang hindi na-save.'], [/^(.+) each$/, '$1 kada piraso'], [/^(.+) for (\d+) pcs$/, '$1 para sa $2 piraso'], [/^Sold by (.+)$/, 'Ibinenta ni $1'],

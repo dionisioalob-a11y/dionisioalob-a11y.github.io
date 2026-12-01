@@ -62,3 +62,25 @@ test('backup3 -> parseBackup3 round-trip; rejects other formats; drops bad items
 test('chunk', () => {
   assert.deepEqual(M.chunk(Array.from({length: 1001}, (_, i) => i)).map(x => x.length), [500, 500, 1]);
 });
+
+test('checkBackup3 finds records the database rules would refuse', () => {
+  const good = {storeName: 'S',
+    products: [{id: 'p1', name: 'Egg', price: 10, cost: 8, stock: 5, low: 5, packName: '', packSize: 0, packPrice: 0}],
+    customers: [{id: 'c1', name: 'Nena', phone: null, due: null, reminded: null}],
+    entries: [{id: 'e1', cust: 'c1', t: 1, type: 'utang', amt: 10, note: null, via: null, by: 'u'}],
+    sales: [{id: 's1', t: 1, date: '2026-01-01', items: [{name: 'Egg', qty: 1, price: 10}], sub: 10, disc: 0, total: 10, pay: 'cash', cust: null, paid: null, change: 0, ref: null, by: 'u'}]};
+  assert.deepEqual(M.checkBackup3(good), []);
+  const bad = structuredClone(good);
+  bad.products[0].price = '10';                    // number stored as text
+  bad.customers[0].name = 'x'.repeat(201);         // too long
+  bad.entries[0].type = 'loan';                    // unknown entry type
+  bad.sales[0].extra = 1;                          // field the rules don't allow
+  bad.sales.push({...good.sales[0], id: 's2', items: Array(101).fill({name: 'x', qty: 1, price: 1})});
+  const p = M.checkBackup3(bad);
+  assert.equal(p.length, 5);
+  assert.match(p[0], /Product "Egg": price/);
+  assert.match(p.join('\n'), /Customer .*name is too long/);
+  assert.match(p.join('\n'), /type/);
+  assert.match(p.join('\n'), /extra/);
+  assert.match(p.join('\n'), /more than 100 items/);
+});

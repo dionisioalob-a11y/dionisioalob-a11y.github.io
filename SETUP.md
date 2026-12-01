@@ -45,7 +45,9 @@ Google/Apple sign-in page, and email sign-in links are printed in the emulator's
 
 Offline use needs the app opened once online. The service worker also runs on `localhost`.
 
-Tests: `npm test` (model functions) and `npm run test:rules` (Firestore rules on the emulator).
+Tests: `npm test` (model functions), `npm run test:rules` (Firestore rules on the emulator) and
+`npm run test:e2e` (the real app in a browser against the emulators: sales, void, utang, offline, reload,
+laptop layout, Escape, translation, restore). First time: `npx playwright install chromium`.
 
 ## App Check (abuse limits)
 
