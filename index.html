@@ -43,7 +43,7 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
 .pillbtn{flex:none;padding:6px 12px;font:600 13px/1.2 inherit;font-family:inherit;border-radius:99px;background:rgba(255,255,255,.18);color:var(--onbrand);border:1.5px solid rgba(255,255,255,.5);cursor:pointer}
 .pillbtn.pend{background:var(--sun);color:var(--onsun);border-color:var(--sun)}
 .pillbtn:focus-visible{outline:3px solid var(--sun);outline-offset:2px}
-main{padding-top:14px;padding-bottom:190px}
+main.wrap{padding-top:14px;padding-bottom:190px} /* main.wrap so .wrap's padding shorthand can't reset it */
 .sec-head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin:4px 0 12px;flex-wrap:wrap}
 .sec-head h2{font-family:var(--display);font-weight:800;font-size:22px;margin:0}
 .sub-title{font-family:var(--display);font-weight:600;font-size:18px;margin:18px 0 8px}
