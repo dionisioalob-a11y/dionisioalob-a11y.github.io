@@ -32,6 +32,14 @@ Done once for the whole app, not per store.
 
    Deploy again whenever `firestore.rules` changes.
 
+## Deploy (GitHub Pages)
+
+Pushing to `main` runs `.github/workflows/pages.yml`: it runs the model tests, then publishes **only the app files**
+(`index.html`, `sw.js`, `manifest.json`, `privacy.html`, the icons and `.well-known/assetlinks.json`). Docs, tests and
+config in this repo are not on the site. Pages > Build and deployment > Source must be **GitHub Actions**.
+When adding a new file the app needs, add it to the copy step in the workflow **and** to `FILES` in `sw.js`.
+Run `npm run test:e2e` before pushing.
+
 ## Run locally against the emulators
 
 ```
@@ -81,7 +89,7 @@ App Check makes Firestore accept calls only from the real app.
    Put it in `.well-known/assetlinks.json`.
 5. **Host root.** Android reads `https://dionisioalob-a11y.github.io/.well-known/assetlinks.json`. This repo
    is the user site (`dionisioalob-a11y.github.io`), so the file in `.well-known/` here is served there
-   (`_config.yml` tells Jekyll to publish that folder).
+   (the deploy workflow copies it into the site).
 6. Play Console > Create app, upload the `.aab` to an internal testing track first, then production.
    Privacy policy URL: `https://dionisioalob-a11y.github.io/privacy.html`.
 
