@@ -97,21 +97,33 @@ main.wrap{padding-top:14px;padding-bottom:190px} /* main.wrap so .wrap's padding
 .otp-code{font-family:var(--display);font-weight:800;letter-spacing:.12em}
 /* Tablets and laptops: phones (<640px) keep the layout above unchanged. */
 @media (min-width:640px){ .wrap{max-width:900px} .auth .wrap{max-width:640px} }
-/* Tablets and laptops (640px+): slim nav rail on the left instead of the bottom tab bar. */
-.shell{display:grid;grid-template-columns:84px minmax(0,1fr);min-height:100vh}
+/* Tablets and laptops (640px+): Gmail-style nav on the left. Folded = icon rail, open (☰) = icons with labels. */
+.shell{--navw:84px;--pill:color-mix(in srgb,var(--brand) 20%,transparent);display:grid;grid-template-columns:var(--navw) minmax(0,1fr);min-height:100vh}
+.shell.navopen{--navw:248px}
 .shell main.wrap{padding-bottom:96px} /* room for the cart bar on portrait tablets */
-.shell .footer{left:84px}
+.shell .footer{left:var(--navw)}
 .shell.wide main.wrap{padding-bottom:40px}
 .shell.wide .wrap{max-width:1280px}
 .shell.wide .stats{grid-template-columns:repeat(4,1fr)}
-.rail{position:sticky;top:0;height:100vh;overflow-y:auto;background:var(--surf);border-right:1.5px solid var(--line);padding:12px 6px calc(12px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;align-items:stretch;gap:6px}
-.rail .brandmark{display:block;width:40px;height:40px;border-radius:12px;margin:2px auto 10px}
-.navbtn{display:flex;flex-direction:column;align-items:center;gap:4px;width:100%;padding:8px 2px;border:0;border-radius:14px;background:transparent;color:var(--ink);font-family:inherit;font-weight:600;font-size:12px;line-height:1.2;cursor:pointer;text-align:center}
-.navbtn .anticon{font-size:20px}
-.navbtn:hover{background:var(--bg)}
-.navbtn[aria-current="page"]{background:var(--brand);color:var(--onbrand)}
+.rail{position:sticky;top:0;height:100vh;overflow-y:auto;overflow-x:hidden;background:var(--surf);border-right:1.5px solid var(--line);padding:8px 8px calc(12px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;gap:4px}
+.railtop{display:flex;align-items:center;gap:8px;height:56px;padding:0 6px;margin-bottom:6px}
+.menubtn{flex:none;width:48px;height:48px;border:0;border-radius:50%;background:transparent;color:var(--ink);font-size:20px;cursor:pointer;display:flex;align-items:center;justify-content:center}
+.menubtn:hover{background:var(--bg)}
+.menubtn:focus-visible{outline:3px solid var(--brand);outline-offset:2px}
+.railtop .brand{display:flex;align-items:center;gap:8px;font-family:var(--display);font-weight:800;font-size:20px;color:var(--brand);white-space:nowrap}
+.railtop .brand img{width:30px;height:30px;border-radius:8px}
+/* Folded (Gmail tablet app): icon over label, pill behind the icon. */
+.navbtn{display:flex;flex-direction:column;align-items:center;gap:4px;width:100%;padding:6px 0;border:0;border-radius:16px;background:transparent;color:var(--ink);font-family:inherit;font-weight:600;font-size:12px;line-height:1.2;cursor:pointer;text-align:center;white-space:nowrap}
+.navbtn .ic{display:flex;align-items:center;justify-content:center;width:56px;height:32px;border-radius:16px;font-size:20px;transition:background .15s}
+.navbtn:hover .ic{background:var(--bg)}
+.navbtn[aria-current="page"]{font-weight:800}
+.navbtn[aria-current="page"] .ic{background:var(--pill);color:var(--brand)}
 .navbtn:focus-visible{outline:3px solid var(--brand);outline-offset:2px}
-.navbtn[aria-current="page"]:focus-visible{outline-color:var(--sun)}
+/* Open (Gmail on a computer): icon beside label, pill across the row. */
+.navopen .navbtn{flex-direction:row;gap:16px;height:44px;padding:0 16px;border-radius:999px;font-size:15px;text-align:left}
+.navopen .navbtn .ic{width:auto;height:auto;background:transparent!important}
+.navopen .navbtn:hover{background:var(--bg)}
+.navopen .navbtn[aria-current="page"]{background:var(--pill);color:var(--brand)}
 .sell-wide{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:16px;align-items:start}
 .dock{position:sticky;top:120px;max-height:calc(100vh - 136px);overflow-y:auto;background:var(--surf);border:1.5px solid var(--line);border-radius:16px;padding:14px}
 .dock h2{font-family:var(--display);font-weight:800;font-size:20px;margin:0 0 6px}
@@ -789,7 +801,7 @@ if (!window.React || !window.ReactDOM || !window.antd || !window.icons || !windo
 const html = htm.bind(React.createElement);
 const {useState, useEffect, useReducer} = React;
 const {ConfigProvider, theme, App: AntApp, Button, Input, InputNumber, Card, List, Tag, Drawer, Empty, Popconfirm, Segmented, Alert, Form, Spin, Switch, DatePicker} = antd;
-const {PlusOutlined, MinusOutlined, DeleteOutlined, ShopOutlined, InboxOutlined, TeamOutlined, BarChartOutlined, UnorderedListOutlined, EditOutlined} = icons;
+const {PlusOutlined, MinusOutlined, DeleteOutlined, ShopOutlined, InboxOutlined, TeamOutlined, BarChartOutlined, UnorderedListOutlined, EditOutlined, MenuOutlined} = icons;
 
 /* ================= Helpers ================= */
 /* MODEL:BEGIN */
@@ -1265,6 +1277,11 @@ function useHashTab(names, dflt){
   useEffect(() => { const h = () => setTab(read()); window.addEventListener('hashchange', h); return () => window.removeEventListener('hashchange', h); }, []);
   return [tab, v => { location.hash = v; setTab(v); }];
 }
+// Nav menu open (icons + labels) or folded (icon rail). Remembers the person's choice; default open on laptops.
+function useNavOpen(){
+  const [open, setOpen] = useState(() => { try { const v = localStorage.getItem('tindahan-nav'); if (v) return v === 'open'; } catch (e) {} return window.matchMedia('(min-width: 1200px)').matches; });
+  return [open, () => setOpen(o => { try { localStorage.setItem('tindahan-nav', o ? 'folded' : 'open'); } catch (e) {} return !o; })];
+}
 // True when the screen is at least px wide; switches live on rotate or resize.
 function useMinWidth(px){
   const mq = window.matchMedia(`(min-width: ${px}px)`);
@@ -1689,6 +1706,7 @@ function OwnerApp(){
   const [tab, setTab] = useHashTab(['sell', 'sales', 'stock', 'utang', 'report'], 'sell');
   const rail = useMinWidth(640); // tablets and laptops: nav rail instead of the bottom tab bar
   const wide = useMinWidth(900); // landscape tablets and laptops: docked sale and right-side panels
+  const [navOpen, toggleNav] = useNavOpen();
   const [sheet, setSheet] = useState(null);
   const open = s => setSheet({...s, key: newId()});
   const close = () => setSheet(null);
@@ -1728,10 +1746,13 @@ function OwnerApp(){
   // Panels slide up on phones and open on the right on tablets and laptops.
   const cartBar = tab === 'sell' && n > 0 ? html`<${Button} className="cartbtn" block onClick=${() => open({kind: 'cart'})}><span>${n} item${n > 1 ? 's' : ''}</span><span>Review, ${peso(saleTotal())}</span><//>` : null;
   // Phones: bottom tab bar. Tablets/laptops: nav rail, plus a cart bar on portrait tablets (the sale docks at 900px+).
-  return html`<div class=${rail ? 'shell' + (wide ? ' wide' : '') : ''}>
+  return html`<div class=${rail ? 'shell' + (navOpen ? ' navopen' : '') + (wide ? ' wide' : '') : ''}>
     ${rail ? html`<nav class="rail" aria-label="Tabs">
-      <img class="brandmark" src="icon-192.png" alt="Tindahan" width="40" height="40" />
-      ${tabs.map(([v, Icon, t]) => html`<button key=${v} class="navbtn" aria-current=${tab === v ? 'page' : undefined} onClick=${() => setTab(v)}><${Icon} /><span>${t}</span></button>`)}
+      <div class="railtop">
+        <button class="menubtn" aria-label=${navOpen ? 'Collapse menu' : 'Expand menu'} aria-expanded=${navOpen} onClick=${toggleNav}><${MenuOutlined} /></button>
+        ${navOpen ? html`<span class="brand"><img src="icon-192.png" alt="" width="30" height="30" />Tindahan</span>` : null}
+      </div>
+      ${tabs.map(([v, Icon, t]) => html`<button key=${v} class="navbtn" aria-current=${tab === v ? 'page' : undefined} onClick=${() => setTab(v)}><span class="ic"><${Icon} /></span><span>${t}</span></button>`)}
     </nav>` : null}
     <div>${header}${body}</div>
     ${!rail ? html`<div class="footer"><div class="wrap">
@@ -1825,7 +1846,7 @@ function NoStoreScreen(){
 
 /* ================= Language (English / Taglish) ================= */
 const TL = {
-  'Sell': 'Magbenta', 'Tabs': 'Mga tab', 'Nothing in this sale yet.': 'Wala pang laman ang benta.', 'Sales': 'Benta', 'Stock': 'Stock', 'Utang': 'Utang', 'Report': 'Ulat',
+  'Sell': 'Magbenta', 'Tabs': 'Mga tab', 'Collapse menu': 'Itago ang menu', 'Expand menu': 'Ipakita ang menu', 'Nothing in this sale yet.': 'Wala pang laman ang benta.', 'Sales': 'Benta', 'Stock': 'Stock', 'Utang': 'Utang', 'Report': 'Ulat',
   'Sales today': 'Benta ngayong araw', 'Saved': 'Naka-save', 'Offline': 'Offline',
   'Search products': 'Hanapin ang produkto', 'Out of stock': 'Ubos na', 'Few left': 'Paubos na', 'In stock': 'Meron pa',
   'Other amount': 'Ibang halaga', 'Current sale': 'Kasalukuyang benta', 'Subtotal': 'Subtotal', 'Discount': 'Discount', 'Total': 'Kabuuan',

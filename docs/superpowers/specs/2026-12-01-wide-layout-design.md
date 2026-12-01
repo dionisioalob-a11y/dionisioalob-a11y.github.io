@@ -72,3 +72,15 @@ The owner chose a slim **nav rail everywhere from 640px**, not the bottom bar at
 sidebar at 900px and up. The rail is 84px wide: the app icon at the top, then the five tabs with the icon
 above the label. On portrait tablets (640–899px), which have no docked sale yet, a slim cart bar
 ("N items, Review") stays at the bottom, beside the rail. Phones (under 640px) are unchanged.
+
+## Change (2026-12-01): Gmail-style nav
+
+The owner asked for Gmail style, both versions. A ☰ button at the top of the rail switches between:
+- **Folded (Gmail tablet app):** an 84px rail, with the icon above the label and a soft pill behind the
+  current tab's icon.
+- **Open (Gmail on a computer):** 248px wide, with the icon beside the label and a rounded pill across
+  the current row.
+
+The choice is saved on the device. With no saved choice, the menu is open at 1200px and wider and
+folded below that. The pill is a tint of the brand color (`color-mix`), so it follows dark mode. No
+Compose-style action button, because each screen already has its own Add button.
