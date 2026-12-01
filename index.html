@@ -772,6 +772,7 @@ const {ConfigProvider, theme, App: AntApp, Button, Input, InputNumber, Card, Lis
 const {PlusOutlined, MinusOutlined, DeleteOutlined, ShopOutlined, InboxOutlined, TeamOutlined, BarChartOutlined, UnorderedListOutlined, EditOutlined} = icons;
 
 /* ================= Helpers ================= */
+/* MODEL:BEGIN */
 const r2 = n => Math.round((+n || 0) * 100) / 100;
 const peso = n => { n = r2(n); const v = Math.abs(n).toLocaleString('en-PH', {minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2}); return (n < 0 ? '−' : '') + '₱' + v; };
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -799,6 +800,46 @@ const dueStr = k => new Date(k + 'T00:00:00').toLocaleDateString('en-PH', {month
 const dueStateRaw = (due, bal) => { if (!due || !(bal > 0)) return null; const t = dayKey(); return due < t ? 'over' : due === t ? 'today' : 'soon'; };
 const dueState = c => dueStateRaw(c.due, balance(c));
 const entryLabel = e => e.type === 'bayad' ? (e.via === 'gcash' ? 'Payment received by GCash' : 'Payment received') : e.type === 'start' ? 'Earlier balance' : (e.note || 'Utang');
+
+const daysFromSales = sales => {
+  const days = {};
+  for (const s of sales) {
+    const k = dayKey(new Date(s.t));
+    (days[k] ||= {date: k, sales: [], total: 0}).sales.push(s);
+  }
+  for (const d of Object.values(days)) { d.sales.sort((a, b) => a.t - b.t); d.total = r2(sum(d.sales.filter(s => !s.voided), s => s.total)); }
+  return days;
+};
+const custsFromDocs = (customers, entries) => {
+  const out = {};
+  for (const c of customers) out[c.id] = {...c, entries: []};
+  for (const e of entries) out[e.cust]?.entries.push(e);
+  for (const c of Object.values(out)) c.entries.sort((a, b) => a.t - b.t);
+  return out;
+};
+const saleFrom = (lines, {pay, cust, paid, ref, disc, uid, t}) => {
+  const sub = r2(sum(lines, l => l.price * l.qty)), d = r2(Math.min(disc || 0, sub)), total = r2(sub - d);
+  return {id: newId(), t, date: dayKey(new Date(t)), items: lines, sub, disc: d, total, pay, cust: cust || null,
+    paid: paid != null ? r2(paid) : null, change: paid != null ? r2(paid - total) : 0, ref: ref || null, by: uid};
+};
+const stockLabel = stock => stock <= 0 ? 'Out of stock' : `${stock} left`;
+const INVITE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const newInviteCode = (rand = crypto.getRandomValues.bind(crypto)) => {
+  const lim = 256 - 256 % INVITE_CHARS.length; // rejection sampling: no modulo bias
+  let code = '';
+  while (code.length < 8) for (const b of rand(new Uint8Array(16))) if (b < lim && code.length < 8) code += INVITE_CHARS[b % INVITE_CHARS.length];
+  return code;
+};
+const normInvite = s => String(s).toUpperCase().split('').filter(c => INVITE_CHARS.includes(c)).join('');
+const backup3 = ({storeName, products, customers, entries, sales}) =>
+  ({format: 'tindahan-3', exported: new Date().toISOString(), storeName, products, customers, entries, sales});
+const parseBackup3 = o => {
+  if (!o || o.format !== 'tindahan-3') throw new Error('bad');
+  const ok = named => a => (Array.isArray(a) ? a : []).filter(x => x && x.id && (!named || x.name));
+  return {storeName: o.storeName || '', products: ok(true)(o.products), customers: ok(true)(o.customers), entries: ok(false)(o.entries), sales: ok(false)(o.sales)};
+};
+const chunk = (arr, n = 500) => { const out = []; for (let i = 0; i < arr.length; i += n) out.push(arr.slice(i, i + n)); return out; };
+/* MODEL:END */
 
 /* ================= Store ================= */
 const S = {
