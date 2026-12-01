@@ -120,6 +120,54 @@ test('typed names are never translated', async ({page}) => {
   await expect(page.locator('.tile-name', {hasText: /^Cash$/})).toHaveCount(1);
 });
 
+test('helper joins with a code, sells, and cannot void, edit or see costs', async ({page, browser}) => {
+  await newStore(page);
+  // Owner: Settings → Add helper shows the 8-character code.
+  await page.locator('.pillbtn').click();
+  await page.getByRole('button', {name: 'Add helper'}).click();
+  const code = (await page.locator('.ant-drawer-open .otp-code').innerText()).trim();
+  expect(code).toMatch(/^[A-HJKMNP-Z2-9]{8}$/);
+  await page.locator('.ant-drawer-open .ant-drawer-close').click();
+
+  // Helper: a separate browser profile signs up and joins (typed lowercase, as people do).
+  const ctx = await browser.newContext({serviceWorkers: 'block', viewport: PHONE});
+  const h = await ctx.newPage();
+  await h.addInitScript(() => { try { localStorage.setItem('tindahan-lang', 'en'); } catch (e) {} });
+  await h.goto('/');
+  await h.waitForFunction(() => window.firebase && firebase.auth);
+  await h.evaluate(async e => { const c = await firebase.auth().createUserWithEmailAndPassword(e, 'secret123'); await c.user.updateProfile({displayName: 'Helper'}); },
+    `helper-${Date.now()}-${Math.random().toString(36).slice(2, 7)}@test.dev`);
+  await h.getByRole('button', {name: 'Join a store'}).click();
+  await h.getByRole('textbox').first().fill(code.toLowerCase());
+  await h.getByRole('button', {name: 'Join store'}).click();
+  await expect(h.locator('.tile').first()).toBeVisible();
+  await h.addStyleTag({content: '.firebase-emulator-warning{display:none!important}'});
+
+  // Helper sells; the owner sees the sale.
+  const ownerToday0 = await peso(page.locator('.htotal'));
+  await h.locator('.tile', {hasText: 'Egg'}).first().click();
+  await h.locator('.cartbtn').click();
+  await h.getByRole('button', {name: 'Complete cash sale'}).click();
+  await expect(h.locator('.ant-drawer-open .ant-drawer-title')).toHaveText('Sale saved');
+  await expect(h.locator('.ant-drawer-open').getByRole('button', {name: 'Void sale'})).toHaveCount(0);
+  // The member name is taken at sign-up (before this test sets a display name), so it is the email here.
+  await expect(h.locator('.ant-drawer-open')).toContainText(/Sold by (Helper|helper-)/);
+  await h.locator('.ant-drawer-open').getByRole('button', {name: 'New sale'}).click();
+  await expect.poll(() => peso(page.locator('.htotal')), {timeout: 20_000}).toBe(ownerToday0 + 10);
+
+  // Helper limits on screen (the rules enforce them too; see npm run test:rules).
+  await h.evaluate(() => { location.hash = 'stock'; });
+  await expect(h.getByRole('button', {name: 'Add product'})).toHaveCount(0);
+  await expect(h.getByRole('button', {name: 'Edit'})).toHaveCount(0);
+  await h.evaluate(() => { location.hash = 'report'; });
+  await expect(h.locator('main')).not.toContainText('Profit');
+  await expect(h.locator('main')).not.toContainText('Stock value at cost');
+  await h.locator('.pillbtn').click();
+  await expect(h.locator('.ant-drawer-open')).not.toContainText('Add helper');
+  await expect(h.locator('.ant-drawer-open')).not.toContainText('Reset store');
+  await ctx.close();
+});
+
 test('restore refuses a bad backup and says why', async ({page}) => {
   await newStore(page);
   const backup = {format: 'tindahan-3', storeName: 'Test Store', customers: [], entries: [], sales: [],
