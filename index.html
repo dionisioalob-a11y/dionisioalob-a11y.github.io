@@ -1062,7 +1062,22 @@ function restoreData(d){
 /* ---------- Session: sign-in, store, live listeners ---------- */
 function setBanner(m){ S.banner = m || ''; emit(); }
 let unsubs = [], removing = false;
-function stopListeners(){ unsubs.forEach(u => u()); unsubs = []; }
+// Also clears the last store's records, so the next session never sees or writes them.
+function stopListeners(){
+  unsubs.forEach(u => u()); unsubs = [];
+  Object.assign(S, {products: {}, days: {}, custs: {}, members: {}, storeName: 'Tindahan', pending: 0, cart: {}, disc: 0});
+}
+// Denied reads mean removal only if the server says our member doc is gone; otherwise keep the cache (unsynced sales).
+let checking = false;
+async function denied(){
+  if (checking || removing) return; checking = true;
+  try {
+    const d = await ref('members/' + me.uid).get({source: 'server'});
+    if (!d.exists) return removed();
+    setBanner('Can’t reach your store’s records right now.');
+  } catch (e) { console.error(e); setBanner('Can’t reach your store’s records right now.'); }
+  finally { checking = false; }
+}
 const docsOf = q => q.docs.map(d => ({id: d.id, ...d.data()}));
 const byId = q => Object.fromEntries(docsOf(q).map(x => [x.id, x]));
 const since30 = () => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - 30); return d.getTime(); };
@@ -1076,7 +1091,7 @@ function openStore(s){
     S.pending = sum(Object.values(pend), n => n);
     f(snap); emit();
   }, e => {
-    if (e.code === 'permission-denied') removed();
+    if (e.code === 'permission-denied') denied();
     else { console.error(e); setBanner('Couldn’t load some records. Reopen the page to try again.'); }
   }));
   // Own member doc: its pending state is already counted by the members listener.
@@ -1129,7 +1144,12 @@ async function joinStore(input){
   await b.commit();
   openStore(v.store);
 }
-function logout(){ stopListeners(); S.cart = {}; S.disc = 0; auth.signOut(); }
+// Signing out wipes this phone's copy of the store (spec: a removed helper keeps cached records until sign-out).
+async function logout(){
+  stopListeners();
+  try { await auth.signOut(); await fs.terminate(); await fs.clearPersistence(); } catch (e) { console.error(e); }
+  location.reload();
+}
 auth.onAuthStateChanged(async u => {
   stopListeners(); sid = null; S.role = null;
   if (!u){ me = null; S.mode = 'signin'; emit(); return; }
@@ -1137,6 +1157,7 @@ auth.onAuthStateChanged(async u => {
   S.mode = 'loading'; emit();
   try {
     const d = await fs.doc('users/' + u.uid).get(), s = d.exists && d.data().store;
+    if (auth.currentUser?.uid !== u.uid) return; // signed out (or switched) while waiting
     if (s) return openStore(s);
   } catch (e) { console.error(e); notify('Couldn’t reach your store. Check the internet and reopen the app.'); }
   S.mode = 'nostore'; emit();
@@ -1730,6 +1751,7 @@ const TL = {
   'That code doesn’t exist': 'Walang ganyang code', 'That code has expired. Ask for a new one': 'Expired na ang code. Humingi ng bago', 'That code was already used': 'Nagamit na ang code na iyan',
   'Couldn’t reach your store. Check the internet and reopen the app.': 'Hindi maabot ang tindahan mo. Tingnan ang internet at buksan ulit ang app.',
   'Couldn’t load some records. Reopen the page to try again.': 'May mga record na hindi na-load. Buksan ulit ang page.',
+  'Can’t reach your store’s records right now.': 'Hindi maabot ang mga record ng tindahan mo ngayon.',
   'Every change is saved on this phone first, so you can keep selling without internet. Changes upload when you’re back online.': 'Bawat pagbabago ay naka-save muna sa phone na ito, kaya pwedeng magbenta kahit walang internet. Maa-upload ito pagbalik ng internet.'
 };
 const TL_RULES = [
