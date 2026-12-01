@@ -8,7 +8,10 @@ service cloud.firestore {
     function isMember(sid) { return signedIn() && exists(memberDoc(sid)); }
     function isOwner(sid) { return signedIn() && exists(memberDoc(sid)) && get(memberDoc(sid)).data.role == 'owner'; }
     // optional string field: absent, or a string of at most 200 chars
-    function str(d, k) { return !(k in d) || (d[k] is string && d[k].size() <= 200); }
+    function str(d, k) { return !(k in d) || d[k] == null || (d[k] is string && d[k].size() <= 200); }
+    // optional number field: absent, null or a number
+    function num(d, k) { return !(k in d) || d[k] == null || d[k] is number; }
+    function usersAfter(sid) { return getAfter(/databases/$(database)/documents/users/$(uid())).data.get('store', null) == sid; }
     // "no store" = users/{uid} missing or store null (pre-batch state)
     function hasNoStore() {
       let u = /databases/$(database)/documents/users/$(uid());
@@ -39,7 +42,7 @@ service cloud.firestore {
       allow get: if signedIn();
       allow create: if isOwner(request.resource.data.store)
         && request.resource.data.by == uid() && request.resource.data.used == null
-        && request.resource.data.expires is number && keysIn(['store', 'expires', 'by', 'used']);
+        && request.resource.data.expires is number && str(request.resource.data, 'by') && keysIn(['store', 'expires', 'by', 'used']);
       allow delete: if isOwner(resource.data.store);
       // joiner marks it used (single use, unexpired); only `used` may change
       allow update: if signedIn() && resource.data.used == null
@@ -52,8 +55,9 @@ service cloud.firestore {
       allow read: if isMember(sid);
       allow create: if signedIn() && hasNoStore() && request.resource.data.owner == uid()
         && str(request.resource.data, 'name') && keysIn(['name', 'owner', 'created'])
+        && num(request.resource.data, 'created') && usersAfter(sid)
         && getAfter(/databases/$(database)/documents/stores/$(sid)/members/$(uid())).data.role == 'owner';
-      allow update: if isOwner(sid) && str(request.resource.data, 'name') && keysIn(['name', 'owner', 'created']);
+      allow update: if isOwner(sid) && str(request.resource.data, 'name') && keysIn(['name', 'owner', 'created']) && num(request.resource.data, 'created');
       allow delete: if isOwner(sid);
 
       match /members/{id} {
@@ -61,7 +65,8 @@ service cloud.firestore {
         // an owner can delete their own member doc only after the store doc is gone
         allow delete: if isOwner(sid) && (id != uid() || !exists(/databases/$(database)/documents/stores/$(sid)));
         allow create: if signedIn() && id == uid() && hasNoStore() && keysIn(['role', 'name', 'email', 'joined', 'invite'])
-          && str(request.resource.data, 'name') && str(request.resource.data, 'email')
+          && str(request.resource.data, 'name') && str(request.resource.data, 'email') && num(request.resource.data, 'joined')
+          && usersAfter(sid)
           && (
             // owner: the store is created in this same batch
             (request.resource.data.role == 'owner' && !exists(/databases/$(database)/documents/stores/$(sid))
@@ -80,7 +85,9 @@ service cloud.firestore {
         function prodOk() {
           return keysIn(['name', 'price', 'cost', 'stock', 'low', 'packName', 'packSize', 'packPrice'])
             && str(request.resource.data, 'name') && str(request.resource.data, 'packName')
-            && request.resource.data.stock is number;
+            && request.resource.data.stock is number
+            && num(request.resource.data, 'price') && num(request.resource.data, 'cost') && num(request.resource.data, 'low')
+            && num(request.resource.data, 'packSize') && num(request.resource.data, 'packPrice');
         }
         allow read: if isMember(sid);
         allow delete: if isOwner(sid);
@@ -93,6 +100,8 @@ service cloud.firestore {
           let d = request.resource.data;
           return keysIn(['t', 'date', 'items', 'sub', 'disc', 'total', 'pay', 'cust', 'paid', 'change', 'ref', 'by', 'voided', 'vt'])
             && d.items is list && d.items.size() <= 100
+            && num(d, 't') && num(d, 'sub') && num(d, 'disc') && num(d, 'total') && num(d, 'paid') && num(d, 'change') && num(d, 'vt')
+            && (!('voided' in d) || d.voided is bool)
             && str(d, 'date') && str(d, 'cust') && str(d, 'ref') && str(d, 'pay') && str(d, 'by');
         }
         allow read: if isMember(sid);
@@ -107,7 +116,7 @@ service cloud.firestore {
       match /customers/{id} {
         function custOk() {
           return keysIn(['name', 'phone', 'due', 'reminded'])
-            && str(request.resource.data, 'name') && str(request.resource.data, 'phone') && str(request.resource.data, 'due');
+            && str(request.resource.data, 'name') && str(request.resource.data, 'phone') && str(request.resource.data, 'due') && num(request.resource.data, 'reminded');
         }
         allow read: if isMember(sid);
         allow create: if isMember(sid) && custOk();
@@ -120,7 +129,7 @@ service cloud.firestore {
         function entryOk() {
           let d = request.resource.data;
           return keysIn(['cust', 't', 'type', 'amt', 'note', 'via', 'sale', 'by'])
-            && d.type in ['start', 'utang', 'bayad']
+            && d.type in ['start', 'utang', 'bayad'] && num(d, 't') && num(d, 'amt')
             && str(d, 'cust') && str(d, 'note') && str(d, 'via') && str(d, 'sale') && str(d, 'by');
         }
         allow read: if isMember(sid);

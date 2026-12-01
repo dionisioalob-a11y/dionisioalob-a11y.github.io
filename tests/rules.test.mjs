@@ -7,7 +7,7 @@ let env;
 const S = 'stores/s1';
 const FUTURE = Date.now() + 3600e3, PAST = Date.now() - 3600e3;
 const db = (uid) => env.authenticatedContext(uid).firestore();
-const sale = (by, extra = {}) => ({ t: Date.now(), date: '2026-12-01', items: [], sub: 10, disc: 0, total: 10, pay: 'cash', cust: '', paid: 10, change: 0, ref: '', by, ...extra });
+const sale = (by, extra = {}) => ({ t: Date.now(), date: '2026-12-01', items: [], sub: 10, disc: 0, total: 10, pay: 'cash', cust: null, paid: 10, change: 0, ref: null, by, ...extra });
 
 before(async () => {
   env = await initializeTestEnvironment({ projectId: 'tindahan-test', firestore: { rules: readFileSync('firestore.rules', 'utf8'), host: '127.0.0.1', port: 8080 } });
@@ -24,7 +24,7 @@ beforeEach(async () => {
     await setDoc(doc(d, 'users', 'H'), { store: 's1' });
     await setDoc(doc(d, S, 'products', 'p1'), { name: 'Rice', price: 50, cost: 40, stock: 10, low: 2, packName: '', packSize: 0, packPrice: 0 });
     await setDoc(doc(d, S, 'sales', 'a1'), sale('H'));
-    await setDoc(doc(d, S, 'customers', 'c1'), { name: 'Ana', phone: '', due: '', reminded: 0 });
+    await setDoc(doc(d, S, 'customers', 'c1'), { name: 'Ana', phone: '', due: null, reminded: 0 });
     await setDoc(doc(d, S, 'entries', 'e1'), { cust: 'c1', t: 1, type: 'utang', amt: 5, note: '', via: '', by: 'H' });
     await setDoc(doc(d, 'invites', 'GOODCODE'), { store: 's1', expires: FUTURE, by: 'O', used: null });
     await setDoc(doc(d, 'invites', 'OLDCODE2'), { store: 's1', expires: PAST, by: 'O', used: null });
@@ -66,7 +66,7 @@ test('helper changes price fails', () => assertFails(updateDoc(doc(db('H'), S, '
 test('helper creates product fails', () => assertFails(setDoc(doc(db('H'), S, 'products', 'p2'), { name: 'x', price: 1, cost: 1, stock: 1, low: 1, packName: '', packSize: 0, packPrice: 0 })));
 test('helper deletes product fails', () => assertFails(deleteDoc(doc(db('H'), S, 'products', 'p1'))));
 
-test('helper creates customer', () => assertSucceeds(setDoc(doc(db('H'), S, 'customers', 'c2'), { name: 'Ben', phone: '', due: '', reminded: 0 })));
+test('helper creates customer', () => assertSucceeds(setDoc(doc(db('H'), S, 'customers', 'c2'), { name: 'Ben', phone: '', due: null, reminded: 0 })));
 test('helper updates phone/due/reminded', () => assertSucceeds(updateDoc(doc(db('H'), S, 'customers', 'c1'), { phone: '09', due: '2026-12-05', reminded: 2 })));
 test('helper renames customer fails', () => assertFails(updateDoc(doc(db('H'), S, 'customers', 'c1'), { name: 'Zed' })));
 test('helper deletes customer fails', () => assertFails(deleteDoc(doc(db('H'), S, 'customers', 'c1'))));
@@ -98,7 +98,7 @@ test('removed helper write fails', async () => {
 test('helper deletes another member fails', () => assertFails(deleteDoc(doc(db('H'), S, 'members', 'O'))));
 test('owner removes helper', () => assertSucceeds(deleteDoc(doc(db('O'), S, 'members', 'H'))));
 
-test('string field of 201 chars fails', () => assertFails(setDoc(doc(db('H'), S, 'customers', 'c2'), { name: 'a'.repeat(201), phone: '', due: '', reminded: 0 })));
+test('string field of 201 chars fails', () => assertFails(setDoc(doc(db('H'), S, 'customers', 'c2'), { name: 'a'.repeat(201), phone: '', due: null, reminded: 0 })));
 
 test('helper sale with extra 201-char field fails', () => assertFails(setDoc(doc(db('H'), S, 'sales', 'n1'), sale('H', { junk: 'a'.repeat(201) }))));
 test('helper entry with bad type fails', () => assertFails(setDoc(doc(db('H'), S, 'entries', 'n1'), { ...entry('H'), type: 'zzz' })));
@@ -121,4 +121,20 @@ test('owner delete-account order works', async () => {
   await assertSucceeds(deleteDoc(doc(db('O'), S)));
   await assertSucceeds(deleteDoc(doc(db('O'), S, 'members', 'O')));
   await assertSucceeds(deleteDoc(doc(db('O'), 'users', 'O')));
+});
+
+test('owner voids sale with cust:null, ref:null', () => assertSucceeds(updateDoc(doc(db('O'), S, 'sales', 'a1'), { voided: true, vt: 1 })));
+test('helper sets due:null', () => assertSucceeds(updateDoc(doc(db('H'), S, 'customers', 'c1'), { due: null })));
+test('helper sale with total as 201-char string fails', () => assertFails(setDoc(doc(db('H'), S, 'sales', 'n1'), sale('H', { total: 'a'.repeat(201) }))));
+test('store create batch without users doc fails', () => {
+  const d = db('O2'), b = writeBatch(d);
+  b.set(doc(d, 'stores', 's2'), { name: 'N', owner: 'O2', created: 1 });
+  b.set(doc(d, 'stores', 's2', 'members', 'O2'), { role: 'owner', name: 'O2', email: 'e', joined: 1 });
+  return assertFails(b.commit());
+});
+test('join batch without users doc fails', () => {
+  const d = db('X'), b = writeBatch(d);
+  b.set(doc(d, S, 'members', 'X'), { role: 'helper', name: 'X', email: 'e', joined: 2, invite: 'GOODCODE' });
+  b.update(doc(d, 'invites', 'GOODCODE'), { used: 'X' });
+  return assertFails(b.commit());
 });
