@@ -843,8 +843,11 @@ const chunk = (arr, n = 500) => { const out = []; for (let i = 0; i < arr.length
 /* ================= Firebase ================= */
 // Paste the web app config from the Firebase console here (see SETUP.md).
 const CONFIG = {apiKey: 'REPLACE_ME', authDomain: 'REPLACE_ME.firebaseapp.com', projectId: 'REPLACE_ME', appId: 'REPLACE_ME'};
-const LOCAL = location.hostname === 'localhost';
+const SITE_KEY = 'REPLACE_WITH_RECAPTCHA_ENTERPRISE_SITE_KEY'; // App Check, see SETUP.md
+const LOCAL = location.hostname === 'localhost' && location.protocol !== 'capacitor:';
 firebase.initializeApp(LOCAL ? {...CONFIG, projectId: 'demo-tindahan'} : CONFIG);
+// Off on the emulator, in the Capacitor app (native App Attest) and until SETUP.md is done.
+if (!LOCAL && location.protocol !== 'capacitor:' && !SITE_KEY.startsWith('REPLACE')) firebase.appCheck().activate(new firebase.appCheck.ReCaptchaEnterpriseProvider(SITE_KEY), true);
 const auth = firebase.auth(), fs = firebase.firestore();
 if (LOCAL){ auth.useEmulator('http://localhost:9099'); fs.useEmulator('localhost', 8080); }
 fs.enablePersistence({synchronizeTabs: true}).catch(e => { if (e.code !== 'failed-precondition' && e.code !== 'unimplemented') console.error(e); });
@@ -1702,6 +1705,7 @@ function SignInScreen(){
     ${sent ? html`<${Alert} type="success" showIcon message=${'Check ' + email.trim() + ' for the sign-in link.'} />` : html`<div style=${{display: 'flex', gap: 8}}>
       <${Input} size="large" type="email" inputMode="email" autoComplete="email" placeholder="you@example.com" aria-label="Email" value=${email} onChange=${e => setEmail(e.target.value)} onPressEnter=${sendLink} />
       <${Button} size="large" disabled=${!S.online} onClick=${sendLink}>Send link<//></div>`}
+    <div style=${{textAlign: 'center', marginTop: 16}}><a href="privacy.html" style=${{color: 'var(--mute)', fontSize: 13}}>Privacy policy</a></div>
   <//><//>`;
 }
 function NoStoreScreen(){
@@ -1793,7 +1797,7 @@ const TL = {
   'Showing sales from the last 30 days.': 'Benta sa nakaraang 30 araw.', 'Cash': 'Cash',
   'Connect to the internet to sign in the first time.': 'Kumonekta sa internet para makapag-sign in sa unang beses.',
   'Sign in with Google': 'Mag-sign in gamit ang Google', 'Sign in with Apple': 'Mag-sign in gamit ang Apple', 'Or use your email': 'O gamitin ang email mo',
-  'Send link': 'Ipadala ang link', 'Email': 'Email', 'Enter your email address': 'Ilagay ang email mo', 'Couldn’t sign in. Try again.': 'Hindi naka-sign in. Subukan ulit.',
+  'Send link': 'Ipadala ang link', 'Privacy policy': 'Patakaran sa privacy', 'Email': 'Email', 'Enter your email address': 'Ilagay ang email mo', 'Couldn’t sign in. Try again.': 'Hindi naka-sign in. Subukan ulit.',
   'Type your email again to finish signing in': 'I-type ulit ang email mo para matapos ang pag-sign in', 'That sign-in link didn’t work. Send a new one.': 'Hindi gumana ang sign-in link. Magpadala ng bago.',
   'Create my store': 'Gumawa ng tindahan ko', 'Join a store': 'Sumali sa tindahan', 'Join code': 'Join code', 'Ask the store owner for the 8-character code.': 'Hingin sa may-ari ng tindahan ang 8-character na code.',
   'Create store': 'Gumawa ng tindahan', 'Join store': 'Sumali', 'Enter a store name': 'Ilagay ang pangalan ng tindahan', 'Enter the join code': 'Ilagay ang join code',
@@ -1917,7 +1921,7 @@ if (auth.isSignInWithEmailLink(location.href)){
     .then(() => { try { localStorage.removeItem(EMAIL_KEY); } catch (e) {} history.replaceState(null, '', location.pathname + location.hash); })
     .catch(e => { console.error(e); notify('That sign-in link didn’t work. Send a new one.'); });
 }
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && location.protocol !== 'capacitor:' && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js').catch(() => {});
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 startTranslator();
 })();

@@ -1,0 +1,22 @@
+{
+  "packageId": "ph.tindahan.app",
+  "host": "YOUR_GITHUB_USER.github.io",
+  "name": "Tindahan: Sales, Stock & Utang",
+  "launcherName": "Tindahan",
+  "display": "standalone",
+  "orientation": "portrait",
+  "themeColor": "#0f5c4d",
+  "navigationColor": "#0f5c4d",
+  "backgroundColor": "#0f5c4d",
+  "startUrl": "/Tindahan/",
+  "iconUrl": "https://YOUR_GITHUB_USER.github.io/Tindahan/icon-512.png",
+  "maskableIconUrl": "https://YOUR_GITHUB_USER.github.io/Tindahan/icon-maskable-512.png",
+  "webManifestUrl": "https://YOUR_GITHUB_USER.github.io/Tindahan/manifest.json",
+  "fullScopeUrl": "https://YOUR_GITHUB_USER.github.io/Tindahan/",
+  "appVersion": "1",
+  "appVersionCode": 1,
+  "enableNotifications": false,
+  "enableSiteSettingsShortcut": false,
+  "fallbackType": "customtabs",
+  "signingKey": {"path": "./android.keystore", "alias": "tindahan"}
+}
