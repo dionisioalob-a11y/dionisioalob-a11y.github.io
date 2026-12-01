@@ -24,7 +24,7 @@ beforeEach(async () => {
     await setDoc(doc(d, 'users', 'H'), { store: 's1' });
     await setDoc(doc(d, S, 'products', 'p1'), { name: 'Rice', price: 50, cost: 40, stock: 10, low: 2, packName: '', packSize: 0, packPrice: 0 });
     await setDoc(doc(d, S, 'sales', 'a1'), sale('H'));
-    await setDoc(doc(d, S, 'customers', 'c1'), { name: 'Ana', phone: '', due: null, reminded: 0 });
+    await setDoc(doc(d, S, 'customers', 'c1'), { name: 'Ana', phone: '', due: null, reminded: 0, bal: 5, lastEntry: 'e1' });
     await setDoc(doc(d, S, 'entries', 'e1'), { cust: 'c1', t: 1, type: 'utang', amt: 5, note: '', via: '', by: 'H' });
     await setDoc(doc(d, 'invites', 'GOODCODE'), { store: 's1', expires: FUTURE, by: 'O', used: null });
     await setDoc(doc(d, 'invites', 'OLDCODE2'), { store: 's1', expires: PAST, by: 'O', used: null });
@@ -72,8 +72,15 @@ test('helper renames customer fails', () => assertFails(updateDoc(doc(db('H'), S
 test('helper deletes customer fails', () => assertFails(deleteDoc(doc(db('H'), S, 'customers', 'c1'))));
 
 const entry = (by) => ({ cust: 'c1', t: 2, type: 'start', amt: 5, note: '', via: '', by });
-test('helper creates start entry with by==H', () => assertSucceeds(setDoc(doc(db('H'), S, 'entries', 'n1'), entry('H'))));
-test('helper entry with by==O fails', () => assertFails(setDoc(doc(db('H'), S, 'entries', 'n1'), entry('O'))));
+// A helper's entry must come with the matching balance change on its customer, in one batch.
+const entryBatch = (uid, eid, e, cust = { bal: increment(e.type === 'bayad' ? -e.amt : e.amt), lastEntry: eid }) => {
+  const d = db(uid), b = writeBatch(d);
+  b.set(doc(d, S, 'entries', eid), e);
+  if (cust) b.update(doc(d, S, 'customers', e.cust), cust);
+  return b.commit();
+};
+test('helper creates start entry with by==H', () => assertSucceeds(entryBatch('H', 'n1', entry('H'))));
+test('helper entry with by==O fails', () => assertFails(entryBatch('H', 'n1', entry('O'))));
 test('helper deletes entry fails', () => assertFails(deleteDoc(doc(db('H'), S, 'entries', 'e1'))));
 test('owner deletes entry', () => assertSucceeds(deleteDoc(doc(db('O'), S, 'entries', 'e1'))));
 
@@ -130,7 +137,7 @@ test('helper deletes another helper fails', async () => {
 test('string field of 201 chars fails', () => assertFails(setDoc(doc(db('H'), S, 'customers', 'c2'), { name: 'a'.repeat(201), phone: '', due: null, reminded: 0 })));
 
 test('helper sale with extra 201-char field fails', () => assertFails(setDoc(doc(db('H'), S, 'sales', 'n1'), sale('H', { junk: 'a'.repeat(201) }))));
-test('helper entry with bad type fails', () => assertFails(setDoc(doc(db('H'), S, 'entries', 'n1'), { ...entry('H'), type: 'zzz' })));
+test('helper entry with bad type fails', () => assertFails(entryBatch('H', 'n1', { ...entry('H'), type: 'zzz' })));
 
 test('owner nulls users doc fails', () => assertFails(setDoc(doc(db('O'), 'users', 'O'), { store: null })));
 test('removed helper nulls users doc succeeds', async () => {
@@ -171,9 +178,50 @@ test('join batch without users doc fails', () => {
 // Audit 2: records the app can't display must be refused, and a sale can't be voided twice.
 test('helper cannot create a customer without a name', () => assertFails(setDoc(doc(db('H'), S, 'customers', 'noname'), { phone: null })));
 test('helper cannot create an entry without an amount', () => assertFails(setDoc(doc(db('H'), S, 'entries', 'noamt'), { cust: 'c1', t: 1, type: 'bayad', by: 'H' })));
-test('helper cannot create an entry with a negative amount', () => assertFails(setDoc(doc(db('H'), S, 'entries', 'negamt'), { cust: 'c1', t: 1, type: 'bayad', amt: -5, by: 'H' })));
-test('entry with amount 0 is allowed (fully discounted utang sale)', () => assertSucceeds(setDoc(doc(db('H'), S, 'entries', 'zero'), { cust: 'c1', t: 1, type: 'utang', amt: 0, note: null, via: null, sale: null, by: 'H' })));
+test('helper cannot create an entry with a negative amount', () => assertFails(entryBatch('H', 'negamt', { cust: 'c1', t: 1, type: 'bayad', amt: -5, by: 'H' })));
+test('entry with amount 0 is allowed (fully discounted utang sale)', () => assertSucceeds(entryBatch('H', 'zero', { cust: 'c1', t: 1, type: 'utang', amt: 0, note: null, via: null, sale: null, by: 'H' })));
 test('a voided sale cannot be voided again', async () => {
   await assertSucceeds(updateDoc(doc(db('O'), S, 'sales', 'a1'), { voided: true, vt: 1 }));
   await assertFails(updateDoc(doc(db('O'), S, 'sales', 'a1'), { voided: true, vt: 2 }));
 });
+
+// Running balance on each customer: a helper can change `bal` only by exactly a new entry's amount.
+const utang = (amt, extra = {}) => ({ cust: 'c1', t: 3, type: 'utang', amt, note: null, sale: null, by: 'H', ...extra });
+test('helper entry without updating the customer fails', () => assertFails(entryBatch('H', 'n2', utang(10), null)));
+test('helper changes bal without a new entry fails', () => assertFails(updateDoc(doc(db('H'), S, 'customers', 'c1'), { bal: 0 })));
+test('helper changes bal pointing at a missing entry fails', () => assertFails(updateDoc(doc(db('H'), S, 'customers', 'c1'), { bal: 0, lastEntry: 'nope' })));
+test('helper batch with the wrong delta fails', () => assertFails(entryBatch('H', 'n2', utang(10), { bal: increment(20), lastEntry: 'n2' })));
+test('helper payment batch counted as utang fails', () => assertFails(entryBatch('H', 'n2', utang(3, { type: 'bayad', via: 'cash' }), { bal: increment(3), lastEntry: 'n2' })));
+test('helper utang batch succeeds', () => assertSucceeds(entryBatch('H', 'n2', utang(10))));
+test('helper payment batch (with due cleared) succeeds', () => assertSucceeds(entryBatch('H', 'n2', utang(5, { type: 'bayad', via: 'cash' }), { bal: increment(-5), lastEntry: 'n2', due: null })));
+test('helper utang batch on a customer with no bal yet succeeds', async () => {
+  await env.withSecurityRulesDisabled((c) => setDoc(doc(c.firestore(), S, 'customers', 'c3'), { name: 'Old', phone: null, due: null, reminded: null }));
+  await assertSucceeds(entryBatch('H', 'n2', utang(7, { cust: 'c3' })));
+});
+test('helper entry whose customer points at another entry fails', () => assertFails(entryBatch('H', 'n2', utang(10), { bal: increment(10), lastEntry: 'zz' })));
+test('helper bal update naming an entry for another customer fails', async () => {
+  await env.withSecurityRulesDisabled((c) => setDoc(doc(c.firestore(), S, 'customers', 'c3'), { name: 'Old', phone: null, due: null, reminded: null, bal: 0, lastEntry: null }));
+  const d = db('H'), b = writeBatch(d);
+  b.set(doc(d, S, 'entries', 'n2'), utang(10, { cust: 'c3' }));
+  b.update(doc(d, S, 'customers', 'c3'), { bal: increment(10), lastEntry: 'n2' });
+  b.update(doc(d, S, 'customers', 'c1'), { bal: increment(10), lastEntry: 'n2' });
+  await assertFails(b.commit());
+});
+test('helper bal update naming an entry that already existed fails', () => assertFails(updateDoc(doc(db('H'), S, 'customers', 'c1'), { bal: increment(5), lastEntry: 'e1' })));
+test('helper renames customer inside a valid balance batch fails', () => assertFails(entryBatch('H', 'n2', utang(10), { bal: increment(10), lastEntry: 'n2', name: 'Zed' })));
+test('helper creates a customer with bal 50 and no entry fails', () => assertFails(setDoc(doc(db('H'), S, 'customers', 'c2'), { name: 'Ben', phone: null, due: null, reminded: null, bal: 50, lastEntry: null })));
+test('helper creates a customer with bal 0 and lastEntry null', () => assertSucceeds(setDoc(doc(db('H'), S, 'customers', 'c2'), { name: 'Ben', phone: null, due: null, reminded: null, bal: 0, lastEntry: null })));
+const newCust = (uid, bal, e) => {
+  const d = db(uid), b = writeBatch(d);
+  b.set(doc(d, S, 'customers', 'c2'), { name: 'Ben', phone: null, due: null, reminded: null, bal, lastEntry: 's2' });
+  b.set(doc(d, S, 'entries', 's2'), { cust: 'c2', t: 1, type: 'start', amt: 50, note: 'Earlier balance', by: uid, ...e });
+  return b.commit();
+};
+test('helper creates a customer with a matching start entry in one batch', () => assertSucceeds(newCust('H', 50)));
+test('helper creates a customer whose bal differs from the start entry fails', () => assertFails(newCust('H', 80)));
+test('helper creates a customer with a bayad start entry fails', () => assertFails(newCust('H', 50, { type: 'bayad' })));
+test('helper creates a customer whose lastEntry already existed fails', () =>
+  assertFails(setDoc(doc(db('H'), S, 'customers', 'c2'), { name: 'Ben', phone: null, due: null, reminded: null, bal: 5, lastEntry: 'e1' })));
+test('owner sets bal directly', () => assertSucceeds(updateDoc(doc(db('O'), S, 'customers', 'c1'), { bal: 123, lastEntry: null })));
+test('owner creates an entry without touching the customer (restore, migration)', () => assertSucceeds(setDoc(doc(db('O'), S, 'entries', 'n2'), utang(10, { by: 'O' }))));
+test('customer bal must be a number', () => assertFails(updateDoc(doc(db('O'), S, 'customers', 'c1'), { bal: 'lots' })));

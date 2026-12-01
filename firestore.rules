@@ -121,12 +121,31 @@ service cloud.firestore {
 
       match /customers/{id} {
         function custOk() {
-          return keysIn(['name', 'phone', 'due', 'reminded'])
-            && request.resource.data.name is string && str(request.resource.data, 'name') && str(request.resource.data, 'phone') && str(request.resource.data, 'due') && num(request.resource.data, 'reminded');
+          return keysIn(['name', 'phone', 'due', 'reminded', 'bal', 'lastEntry'])
+            && request.resource.data.name is string && str(request.resource.data, 'name') && str(request.resource.data, 'phone') && str(request.resource.data, 'due') && num(request.resource.data, 'reminded')
+            && num(request.resource.data, 'bal') && str(request.resource.data, 'lastEntry');
+        }
+        function entryAt(e) { return /databases/$(database)/documents/stores/$(sid)/entries/$(e); }
+        // lastEntry names an entry for this customer that this same write (batch) creates
+        function newEntry() {
+          let e = request.resource.data.get('lastEntry', null);
+          return e is string && !exists(entryAt(e)) && existsAfter(entryAt(e)) && getAfter(entryAt(e)).data.cust == id;
+        }
+        function newEntryData() { return getAfter(entryAt(request.resource.data.lastEntry)).data; }
+        // Helpers change bal only by exactly the new entry's amount (FieldValue.increment is checked by its result).
+        function helperCreateOk() {
+          return (request.resource.data.get('bal', null) in [null, 0] && request.resource.data.get('lastEntry', null) == null)
+            || (newEntry() && newEntryData().type in ['start', 'utang'] && request.resource.data.get('bal', null) == newEntryData().amt);
+        }
+        function helperUpdateOk() {
+          return onlyKeys(['phone', 'due', 'reminded'])
+            || (onlyKeys(['bal', 'lastEntry', 'phone', 'due', 'reminded']) && newEntry()
+              && request.resource.data.get('bal', null) == resource.data.get('bal', 0)
+                + (newEntryData().type == 'bayad' ? -newEntryData().amt : newEntryData().amt));
         }
         allow read: if isMember(sid);
-        allow create: if isMember(sid) && custOk();
-        allow update: if (isOwner(sid) || (isMember(sid) && onlyKeys(['phone', 'due', 'reminded'])))
+        allow create: if isMember(sid) && custOk() && (isOwner(sid) || helperCreateOk());
+        allow update: if (isOwner(sid) || (isMember(sid) && helperUpdateOk()))
           && custOk();
         allow delete: if isOwner(sid);
       }
@@ -139,8 +158,11 @@ service cloud.firestore {
             && str(d, 'cust') && str(d, 'note') && str(d, 'via') && str(d, 'sale') && str(d, 'by');
         }
         allow read: if isMember(sid);
+        // Helpers: the customer's balance must change in the same batch (its lastEntry names this entry).
+        // The owner is exempt: restore and migration write entries in bulk.
         allow create: if isMember(sid) && entryOk()
-          && (isOwner(sid) || request.resource.data.by == uid());
+          && (isOwner(sid) || (request.resource.data.by == uid()
+            && getAfter(/databases/$(database)/documents/stores/$(sid)/customers/$(request.resource.data.cust)).data.get('lastEntry', null) == id));
         allow update: if isOwner(sid) && entryOk();
         allow delete: if isOwner(sid);
       }
