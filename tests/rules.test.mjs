@@ -97,6 +97,19 @@ test('removed helper write fails', async () => {
 });
 test('helper deletes another member fails', () => assertFails(deleteDoc(doc(db('H'), S, 'members', 'O'))));
 test('owner removes helper', () => assertSucceeds(deleteDoc(doc(db('O'), S, 'members', 'H'))));
+test('helper deletes own member doc', () => assertSucceeds(deleteDoc(doc(db('H'), S, 'members', 'H'))));
+test('helper leaves, then deletes users doc', async () => {
+  await assertSucceeds(deleteDoc(doc(db('H'), S, 'members', 'H')));
+  await assertSucceeds(deleteDoc(doc(db('H'), 'users', 'H')));
+});
+test('helper leaves, then nulls users doc', async () => {
+  await assertSucceeds(deleteDoc(doc(db('H'), S, 'members', 'H')));
+  await assertSucceeds(setDoc(doc(db('H'), 'users', 'H'), { store: null }));
+});
+test('helper deletes another helper fails', async () => {
+  await env.withSecurityRulesDisabled((c) => setDoc(doc(c.firestore(), S, 'members', 'H2'), { role: 'helper', name: 'H2', email: 'h2@x', joined: 1 }));
+  await assertFails(deleteDoc(doc(db('H'), S, 'members', 'H2')));
+});
 
 test('string field of 201 chars fails', () => assertFails(setDoc(doc(db('H'), S, 'customers', 'c2'), { name: 'a'.repeat(201), phone: '', due: null, reminded: 0 })));
 

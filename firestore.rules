@@ -62,8 +62,9 @@ service cloud.firestore {
 
       match /members/{id} {
         allow read: if isMember(sid) || uid() == id;
-        // an owner can delete their own member doc only after the store doc is gone
-        allow delete: if isOwner(sid) && (id != uid() || !exists(/databases/$(database)/documents/stores/$(sid)));
+        // an owner can delete their own member doc only after the store doc is gone; a helper may leave (delete own)
+        allow delete: if (isOwner(sid) && (id != uid() || !exists(/databases/$(database)/documents/stores/$(sid))))
+          || (signedIn() && id == uid() && resource.data.role == 'helper');
         allow create: if signedIn() && id == uid() && hasNoStore() && keysIn(['role', 'name', 'email', 'joined', 'invite'])
           && str(request.resource.data, 'name') && str(request.resource.data, 'email') && num(request.resource.data, 'joined')
           && usersAfter(sid)
