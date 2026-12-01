@@ -887,22 +887,11 @@ const custList = () => Object.values(S.custs).sort((a, b) => a.name.localeCompar
 
 const delay = ms => new Promise(r => setTimeout(r, ms));
 
-// TASK4: rewire. The old write paths stay only so the views compile: changes live in memory until the next snapshot.
-const store = () => {}, unstore = () => {};
-const W = {
-  meta(){ store('', {storeName: S.storeName}); },
-  // dStock: the stock change this write makes (sale, void, +/-), merged with the cloud count on upload.
-  // Leave it out when the owner sets an absolute count.
-  product(p, dStock){ S.products[p.id] = p; const {id, ...d} = p; store('/products/' + id, d, dStock == null ? null : {dStock}); },
-  delProduct(id){ delete S.products[id]; unstore('/products/' + id); },
-  day(k){
-    const d = S.days[k];
-    d.total = r2(sum(d.sales.filter(s => !s.voided), s => s.total));
-    store('/days/' + k, d);
-  },
-  cust(c){ S.custs[c.id] = c; const {id, ...d} = c; store('/utang/' + id, d); },
-  delCust(c){ delete S.custs[c.id]; unstore('/utang/' + c.id); }
-};
+const inc = n => firebase.firestore.FieldValue.increment(n);
+// Writes are not awaited: Firestore applies them locally at once and queues them offline.
+const fail = e => { if (e && e.code === 'permission-denied') notify('Not allowed'); else console.error(e); };
+// Every gated feature is owner only; helpers sell, count stock and record utang.
+const canSee = feature => isOwner();
 function genCode(){
   const used = new Set(Object.values(S.custs).map(c => c.code));
   let c; do { c = String(Math.floor(100000 + Math.random() * 900000)); } while (used.has(c));
@@ -926,56 +915,56 @@ const A = {
   },
   setDisc(v){ S.disc = Math.min(cartTotal(), Math.max(0, +v || 0)); emit(); },
   clearCart(){ S.cart = {}; S.disc = 0; emit(); },
-  checkout(type, custId, paid, ref){
+  checkout(type, custId, paid, refNo){
     const L = cartLines(); if (!L.length) return null;
-    const sub = cartTotal(), disc = r2(Math.min(S.disc, sub)), total = r2(sub - disc);
-    const t = Date.now(), k = dayKey(new Date(t));
-    const sale = {id: newId(), t, items: L, sub, disc, total, pay: type, cust: custId || null,
-      paid: paid != null ? r2(paid) : null, change: paid != null ? r2(paid - total) : 0, ref: ref || null};
-    S.days[k] = S.days[k] ? {...S.days[k], sales: [...S.days[k].sales, sale]} : {date: k, sales: [sale], total: 0};
-    W.day(k);
-    L.forEach(l => { const p = S.products[l.pid]; if (p){ const n = l.qty * (l.per || 1); W.product({...p, stock: (+p.stock || 0) - n}, -n); } });
-    if (type === 'utang'){
-      const c = S.custs[custId];
-      W.cust({...c, entries: [...(c.entries || []), {id: newId(), t, type: 'utang', amt: total, note: summary(L), sale: sale.id}]});
-    }
+    const {id, ...sale} = saleFrom(L, {pay: type, cust: custId, paid, ref: refNo, disc: S.disc, uid: me.uid, t: Date.now()});
+    // Separate writes, not a batch: a product deleted meanwhile must not cost the sale.
+    col('sales').doc(id).set(sale).catch(fail);
+    L.forEach(l => ref('products/' + l.pid).update({stock: inc(-l.qty * (l.per || 1))}).catch(fail));
+    if (type === 'utang') col('entries').add({cust: custId, t: sale.t, type: 'utang', amt: sale.total, note: summary(L).slice(0, 200), sale: id, by: me.uid}).catch(fail);
     S.cart = {}; S.disc = 0; emit();
-    return sale;
+    return {id, ...sale};
   },
   voidSale(id){
     const f = findSale(id); if (!f || f.s.voided) return;
-    const {s, k} = f;
-    S.days[k] = {...S.days[k], sales: S.days[k].sales.map(x => x.id === id ? {...x, voided: true, vt: Date.now()} : x)};
-    W.day(k);
-    (s.items || []).forEach(i => { const p = i.pid && S.products[i.pid]; if (p){ const n = i.qty * (i.per || 1); W.product({...p, stock: (+p.stock || 0) + n}, n); } });
-    if (s.pay === 'utang' && s.cust && S.custs[s.cust]){ const c = S.custs[s.cust], es = c.entries || [];
-      W.cust({...c, entries: es.filter(e => e.sale !== id), gone: [...(c.gone || []), ...es.filter(e => e.sale === id).map(e => e.id)]}); }
-    emit(); notify('Sale voided');
+    const s = f.s, b = fs.batch();
+    // One batch: if the void is refused, the stock and utang changes are refused with it.
+    b.update(ref('sales/' + id), {voided: true, vt: Date.now()});
+    (s.items || []).forEach(i => { if (i.pid && S.products[i.pid]) b.update(ref('products/' + i.pid), {stock: inc(i.qty * (i.per || 1))}); });
+    if (s.pay === 'utang' && S.custs[s.cust]) S.custs[s.cust].entries.filter(e => e.sale === id).forEach(e => b.delete(ref('entries/' + e.id)));
+    b.commit().catch(fail);
+    notify('Sale voided');
   },
-  saveProduct(p, dStock){ W.product(p, dStock); emit(); },
-  adj(id, d){ const p = S.products[id]; if (!p) return; const st = +p.stock || 0, ns = Math.max(0, st + d); W.product({...p, stock: ns}, ns - st); emit(); },
-  delProduct(id){ W.delProduct(id); delete S.cart[id]; emit(); notify('Product deleted'); },
+  saveProduct(p){ const {id, ...d} = p; ref('products/' + id).set(d, {merge: true}).catch(fail); },
+  adj(id, d){ const p = S.products[id]; if (!p || (d < 0 && (+p.stock || 0) <= 0)) return; ref('products/' + id).update({stock: inc(d)}).catch(fail); },
+  delProduct(id){ ref('products/' + id).delete().catch(fail); delete S.cart[id]; delete S.cart[id + '|pack']; emit(); notify('Product deleted'); },
   addCust({name, phone, start}){
     const ex = Object.values(S.custs).find(c => c.name.toLowerCase() === name.toLowerCase());
     if (ex) return ex.id;
-    const id = newId(), entries = [];
-    if (start > 0) entries.push({id: newId(), t: Date.now(), type: 'start', amt: r2(start), note: 'Earlier balance'});
-    W.cust({id, name, phone: normPhone(phone) || '', code: genCode(), entries}); emit();
-    return id;
+    const c = col('customers').doc(), b = fs.batch();
+    b.set(c, {name, phone: normPhone(phone)});
+    if (start > 0) b.set(col('entries').doc(), {cust: c.id, t: Date.now(), type: 'start', amt: r2(start), note: 'Earlier balance', by: me.uid});
+    b.commit().catch(fail);
+    return c.id;
   },
   addEntry(id, type, amt, note, via){
-    const c = S.custs[id], nc = {...c, entries: [...(c.entries || []), {id: newId(), t: Date.now(), type, amt: r2(amt), note, ...(via ? {via} : {})}]};
-    if (type === 'bayad' && balance(nc) <= 0) nc.due = null;
-    W.cust(nc); emit();
+    col('entries').add({cust: id, t: Date.now(), type, amt: r2(amt), note: note || null, via: via || null, by: me.uid}).catch(fail);
+    const c = S.custs[id];
+    if (type === 'bayad' && c && c.due && balance(c) - amt <= 0) A.setDue(id, null);
   },
-  setDue(id, due){ const c = S.custs[id]; if (c){ W.cust({...c, due: due || null}); emit(); } },
-  reminded(id){ const c = S.custs[id]; if (c){ W.cust({...c, reminded: Date.now()}); emit(); } },
-  delEntry(id, eid){ const c = S.custs[id]; W.cust({...c, entries: (c.entries || []).filter(x => x.id !== eid), gone: [...(c.gone || []), eid]}); emit(); },
-  delCust(id){ const c = S.custs[id]; if (c) W.delCust(c); emit(); notify('Customer deleted'); },
-  setPhone(id, phone){ const c = S.custs[id]; if (!c) return; W.cust({...c, phone}); emit(); },
+  setDue(id, due){ ref('customers/' + id).update({due: due || null}).catch(fail); },
+  reminded(id){ ref('customers/' + id).update({reminded: Date.now()}).catch(fail); },
+  setPhone(id, phone){ ref('customers/' + id).update({phone: phone || null}).catch(fail); },
+  delEntry(id, eid){ ref('entries/' + eid).delete().catch(fail); },
+  delCust(id){
+    const c = S.custs[id]; if (!c) return;
+    chunk(c.entries.map(e => ref('entries/' + e.id))).forEach(refs => { const b = fs.batch(); refs.forEach(r => b.delete(r)); b.commit().catch(fail); });
+    ref('customers/' + id).delete().catch(fail);
+    notify('Customer deleted');
+  },
   setStoreName(n){
     n = n.trim() || 'Tindahan'; if (n === S.storeName) return;
-    S.storeName = n; W.meta(); Object.values(S.custs).forEach(c => W.cust(c)); emit(); notify('Store name saved');
+    fs.doc('stores/' + sid).update({name: n}).catch(fail); notify('Store name saved');
   }
 };
 function rng(seed){ let x = seed; return () => (x = (x * 1103515245 + 12345) % 2147483648) / 2147483648; }
@@ -1188,10 +1177,10 @@ function SellView({open}){
   const [q, setQ] = useState('');
   const ps = Object.values(S.products).sort((a, b) => a.name.localeCompare(b.name));
   if (!ps.length) return html`<${Card}><${Empty} description="No products yet. Add what you sell, or load a sample store to try things out.">
-    <div style=${{display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap'}}>
+    ${canSee('productEdit') ? html`<div style=${{display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap'}}>
       <${Button} type="primary" onClick=${() => { location.hash = 'stock'; open({kind: 'product'}); }}>Add product<//>
       <${Button} onClick=${() => { loadSample(); notify('Sample store loaded'); }}>Load sample store<//>
-    </div><//><//>`;
+    </div>` : null}<//><//>`;
   const f = ps.filter(p => !q.trim() || p.name.toLowerCase().includes(q.trim().toLowerCase()));
   return html`<div>
     <${Input.Search} size="large" placeholder="Search products" aria-label="Search products" allowClear value=${q} onChange=${e => setQ(e.target.value)} />
@@ -1200,7 +1189,7 @@ function SellView({open}){
       return html`<${Card} key=${p.id} className=${'tile' + (c || pk ? ' in-cart' : '') + (st <= 0 && !c && !pk ? ' out' : '')} onClick=${() => A.add(p.id)}>
         <div style=${{display: 'flex', justifyContent: 'space-between', gap: 6}}><span class="tile-name">${p.name}</span>${c ? html`<span class="qbadge">${c}</span>` : null}</div>
         <span class="tile-price">${peso(p.price)}</span>
-        <span class=${'tile-stock' + (isLow(p) ? ' low' : '')}>${st <= 0 ? 'Out of stock' : st + ' left'}</span>
+        <span class=${'tile-stock' + (isLow(p) ? ' low' : '')}>${stockLabel(st)}</span>
         ${hasPack(p) ? html`<${Button} size="small" className="packbtn" onClick=${e => { e.stopPropagation(); A.add(p.id, 'pack'); }}>
           <span>${packName(p)} ${peso(p.packPrice)}</span>${pk ? html`<span class="qbadge" style=${{marginLeft: 6}}>${pk}</span>` : null}<//>` : null}
       <//>`;
@@ -1225,11 +1214,11 @@ function SalesView({open}){
 function StockView({open}){
   const ps = Object.values(S.products).sort((a, b) => a.name.localeCompare(b.name));
   return html`<div>
-    <div class="sec-head"><h2>Stock</h2><${Button} type="primary" icon=${html`<${PlusOutlined} />`} onClick=${() => open({kind: 'product'})}>Add product<//></div>
+    <div class="sec-head"><h2>Stock</h2>${canSee('productEdit') ? html`<${Button} type="primary" icon=${html`<${PlusOutlined} />`} onClick=${() => open({kind: 'product'})}>Add product<//>` : null}</div>
     ${ps.length ? html`<${Card} styles=${{body: {padding: '0 12px'}}}><${List} dataSource=${ps} renderItem=${p => html`<${List.Item} key=${p.id} actions=${[
         html`<${Button} key="m" shape="circle" icon=${html`<${MinusOutlined} />`} aria-label=${'Less ' + p.name} onClick=${() => A.adj(p.id, -1)} />`,
         html`<${Button} key="p" shape="circle" icon=${html`<${PlusOutlined} />`} aria-label=${'More ' + p.name} onClick=${() => A.adj(p.id, 1)} />`,
-        html`<${Button} key="e" icon=${html`<${EditOutlined} />`} onClick=${() => open({kind: 'product', id: p.id})}>Edit<//>`]}>
+        canSee('productEdit') && html`<${Button} key="e" icon=${html`<${EditOutlined} />`} onClick=${() => open({kind: 'product', id: p.id})}>Edit<//>`].filter(Boolean)}>
         <${List.Item.Meta} title=${p.name} description=${html`<span>${peso(p.price)}${hasPack(p) ? html`<span>, ${packName(p)} of ${Math.round(p.packSize)}: ${peso(p.packPrice)}</span>` : null}, <span style=${isLow(p) ? {color: 'var(--red)', fontWeight: 600} : null}>${+p.stock || 0} in stock</span></span>`} />
       <//>`} /><//>` : html`<${Card}><${Empty} description="Add your first product to start selling." /><//>`}
   </div>`;
@@ -1281,7 +1270,7 @@ function ReportView(){
     ${bars}
     <div class="stats">
       <${Stat} v=${peso(rev)} l="Sales" />
-      <${Stat} v=${hasCost ? peso(rev - cogs) : '—'} l="Profit" />
+      ${canSee('cost') ? html`<${Stat} v=${hasCost ? peso(rev - cogs) : '—'} l="Profit" />` : null}
       <${Stat} v=${ss.length} l="Sales made" />
       <${Stat} v=${ss.length ? peso(rev / ss.length) : '—'} l="Average sale" />
       <${Stat} v=${peso(cash + paidCash)} l="Cash in (sales and payments)" />
@@ -1289,14 +1278,14 @@ function ReportView(){
       <${Stat} v=${peso(ut)} l="New utang given" />
       <${Stat} v=${peso(paid)} l="Utang collected" />
       <${Stat} v=${peso(owed)} l="Total utang owed" color="var(--red)" />
-      <${Stat} v=${hasCost ? peso(val) : '—'} l="Stock value at cost" />
+      ${canSee('cost') ? html`<${Stat} v=${hasCost ? peso(val) : '—'} l="Stock value at cost" />` : null}
     </div>
-    ${hasCost ? null : html`<p class="note" style=${{marginTop: -6}}>Add cost prices in Stock to see profit.</p>`}
+    ${hasCost || !canSee('cost') ? null : html`<p class="note" style=${{marginTop: -6}}>Add cost prices in Stock to see profit.</p>`}
     <div class="sub-title">Best sellers</div>
     ${top.length ? html`<${Card} styles=${{body: {padding: '0 12px'}}}><${List} dataSource=${top} renderItem=${([n, e]) => html`<${List.Item} key=${n} extra=${html`<span class="amt">${peso(e.r)}</span>`}><${List.Item.Meta} title=${n} description=${e.q + ' sold'} /><//>`} /><//>`
       : html`<${Card}><${Empty} image=${Empty.PRESENTED_IMAGE_SIMPLE} description="No sales in this period." /><//>`}
     <div class="sub-title">Restock soon</div>
-    ${low.length ? html`<${Card} styles=${{body: {padding: '0 12px'}}}><${List} dataSource=${low} renderItem=${i => html`<${List.Item} key=${i.id} extra=${html`<span class="amt owe">${(+i.stock || 0) + ' left'}</span>`}><${List.Item.Meta} title=${i.name} /><//>`} /><//>`
+    ${low.length ? html`<${Card} styles=${{body: {padding: '0 12px'}}}><${List} dataSource=${low} renderItem=${i => html`<${List.Item} key=${i.id} extra=${html`<span class="amt owe">${stockLabel(+i.stock || 0)}</span>`}><${List.Item.Meta} title=${i.name} /><//>`} /><//>`
       : html`<${Card}><${Empty} image=${Empty.PRESENTED_IMAGE_SIMPLE} description="Everything is stocked." /><//>`}
   </div>`;
 }
@@ -1336,7 +1325,7 @@ function CartSheet({open, close, msg}){
           <div class="rline"><span>Change</span><b>${cash != null && cash >= total ? peso(cash - total) : peso(0)}</b></div>
         </div>`
       : method === 'gcash' ? html`<${Field} label="GCash reference no. (optional)" help="Check the GCash confirmation before completing the sale.">
-          <${Input} size="large" inputMode="numeric" value=${ref} onChange=${e => setRef(e.target.value)} onPressEnter=${complete} placeholder="13-digit ref no." /><//>`
+          <${Input} size="large" inputMode="numeric" maxLength=${200} value=${ref} onChange=${e => setRef(e.target.value)} onPressEnter=${complete} placeholder="13-digit ref no." /><//>`
       : html`<p class="muted" style=${{margin: 0}}>Next, choose who’s taking it on utang.</p>`}
     <//>
     <div class="btnrow"><${Button} size="large" type="primary" danger=${method === 'utang'} style=${method === 'cash' ? {background: 'var(--sun)', color: 'var(--onsun)', border: 0, fontWeight: 700} : {fontWeight: 700}} onClick=${complete}>
@@ -1354,7 +1343,7 @@ function PickSheet({open, msg}){
     <p class="muted" style=${{marginTop: 0}}>Total ${peso(saleTotal())}</p>
     ${cs.length ? html`<${Card} className="list-card"><${List} dataSource=${cs} renderItem=${c => html`<${List.Item} key=${c.id} onClick=${() => go(c.id)} extra=${html`<span class=${'amt' + (balance(c) > 0 ? ' owe' : '')}>${peso(Math.max(0, balance(c)))}</span>`}>
       <${List.Item.Meta} title=${c.name} description=${balance(c) > 0 ? 'Owes ' + peso(balance(c)) : 'No balance'} /><//>`} /><//>` : null}
-    <${Form} layout="vertical" style=${{marginTop: 14}}><${Field} label="New customer"><${Input} size="large" placeholder="Name" value=${name} onChange=${e => setName(e.target.value)} onPressEnter=${addNew} /><//><//>
+    <${Form} layout="vertical" style=${{marginTop: 14}}><${Field} label="New customer"><${Input} size="large" placeholder="Name" maxLength=${200} value=${name} onChange=${e => setName(e.target.value)} onPressEnter=${addNew} /><//><//>
     <div class="btnrow" style=${{marginTop: 0}}><${Button} type="primary" size="large" onClick=${addNew}>Add and continue<//><${Button} size="large" onClick=${() => open({kind: 'cart'})}>Back<//></div>
   </div>`;
 }
@@ -1372,9 +1361,10 @@ function ReceiptSheet({id, fresh, close}){
     ${ln('Total', peso(s.total), true)}
     ${s.pay === 'cash' ? (s.paid != null ? html`<div>${ln('Cash received', peso(s.paid))}${ln('Change', peso(s.change))}</div>` : ln('Paid in cash', ''))
       : s.pay === 'gcash' ? ln('Paid by GCash', s.ref ? 'Ref ' + s.ref : '') : ln('On utang', c ? c.name : 'customer')}
+    ${S.members[s.by] ? html`<p class="muted" style=${{margin: '10px 0 0'}}>${'Sold by ' + (S.members[s.by].name || S.members[s.by].email || '')}</p>` : null}
     <div class="btnrow">
       ${fresh ? html`<${Button} size="large" style=${{background: 'var(--sun)', color: 'var(--onsun)', border: 0, fontWeight: 700}} onClick=${close}>New sale<//>` : html`<${Button} size="large" onClick=${close}>Close<//>`}
-      ${s.voided ? null : html`<${Popconfirm} title="Void this sale?" description=${'The items go back into stock' + (s.pay === 'utang' ? ' and the customer’s utang is reduced' : '') + '. It stays in your history marked as voided.'}
+      ${s.voided || !canSee('void') ? null : html`<${Popconfirm} title="Void this sale?" description=${'The items go back into stock' + (s.pay === 'utang' ? ' and the customer’s utang is reduced' : '') + '. It stays in your history marked as voided.'}
           okText="Void sale" cancelText="Keep sale" okButtonProps=${{danger: true}} onConfirm=${() => { A.voidSale(s.id); close(); }}>
         <${Button} size="large" danger>Void sale<//><//>`}
     </div>
@@ -1391,17 +1381,17 @@ function ProductSheet({id, close, msg}){
     if (!name || f.price == null || f.price < 0) return msg('Enter a name and a price');
     if (f.packOn && (!(f.packSize > 1) || !(f.packPrice > 0))) return msg('Enter how many pieces are in a pack and the pack price');
     const pack = f.packOn ? {packName: f.packName.trim() || 'Pack', packSize: Math.round(f.packSize), packPrice: r2(f.packPrice)} : {packName: '', packSize: 0, packPrice: 0};
-    // Stock left as it was: keep the live count (and the cloud's, on upload) so sales made meanwhile are not undone.
+    // Stock left as it was: leave it out so sales made meanwhile are not undone.
     const keep = old && Math.round(+f.stock || 0) === f.stock0;
-    A.saveProduct({...(old || {}), id: id || newId(), name, price: r2(f.price), cost: r2(f.cost || 0), stock: keep ? (+old.stock || 0) : Math.max(0, Math.round(+f.stock || 0)), low: Math.max(0, Math.round(f.low ?? 5)), ...pack}, keep ? 0 : undefined);
+    A.saveProduct({id: id || newId(), name, price: r2(f.price), cost: r2(f.cost || 0), ...(keep ? {} : {stock: Math.max(0, Math.round(+f.stock || 0))}), low: Math.max(0, Math.round(f.low ?? 5)), ...pack});
     close(); msg('Product saved');
   };
   return html`<div>
     <${Form} layout="vertical">
-      <${Field} label="Name"><${Input} size="large" autoFocus=${!old} value=${f.name} onChange=${e => set('name')(e.target.value)} placeholder="e.g. Softdrink (mismo)" /><//>
+      <${Field} label="Name"><${Input} size="large" autoFocus=${!old} value=${f.name} maxLength=${200} onChange=${e => set('name')(e.target.value)} placeholder="e.g. Softdrink (mismo)" /><//>
       <div style=${{display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10}}>
         <${Field} label=${f.packOn ? 'Price per piece' : 'Selling price'}><${Money} value=${f.price} onChange=${set('price')} /><//>
-        <${Field} label=${f.packOn ? 'Cost per piece' : 'Cost price'}><${Money} value=${f.cost} onChange=${set('cost')} placeholder="For profit" /><//>
+        ${canSee('cost') ? html`<${Field} label=${f.packOn ? 'Cost per piece' : 'Cost price'}><${Money} value=${f.cost} onChange=${set('cost')} placeholder="For profit" /><//>` : null}
         <${Field} label=${f.packOn ? 'Stock (pieces)' : 'Stock count'}><${InputNumber} className="full" size="large" min=${0} inputMode="numeric" value=${f.stock} onChange=${set('stock')} /><//>
         <${Field} label="Low stock at"><${InputNumber} className="full" size="large" min=${0} inputMode="numeric" value=${f.low} onChange=${set('low')} /><//>
       </div>
@@ -1411,14 +1401,14 @@ function ProductSheet({id, close, msg}){
           <${Switch} checked=${f.packOn} onChange=${set('packOn')} aria-label="Also sold by pack" />
         </div>
         ${f.packOn ? html`<div style=${{display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8, marginTop: 12}}>
-          <${Field} label="Pack name"><${Input} size="large" placeholder="Pack" value=${f.packName} onChange=${e => set('packName')(e.target.value)} /><//>
+          <${Field} label="Pack name"><${Input} size="large" placeholder="Pack" maxLength=${200} value=${f.packName} onChange=${e => set('packName')(e.target.value)} /><//>
           <${Field} label="Pieces"><${InputNumber} className="full" size="large" min=${2} inputMode="numeric" value=${f.packSize} onChange=${set('packSize')} placeholder="10" /><//>
           <${Field} label="Pack price"><${Money} value=${f.packPrice} onChange=${set('packPrice')} /><//>
         </div>` : null}
       <//>
     <//>
     <div class="btnrow"><${Button} type="primary" size="large" onClick=${save}>Save product<//><${Button} size="large" onClick=${close}>Cancel<//></div>
-    ${old ? html`<${Popconfirm} title=${'Delete ' + old.name + '?'} description="Past sales stay in your records." okText="Delete" cancelText="Keep" okButtonProps=${{danger: true}} onConfirm=${() => { A.delProduct(id); close(); }}>
+    ${old && canSee('productEdit') ? html`<${Popconfirm} title=${'Delete ' + old.name + '?'} description="Past sales stay in your records." okText="Delete" cancelText="Keep" okButtonProps=${{danger: true}} onConfirm=${() => { A.delProduct(id); close(); }}>
       <${Button} danger type="link" style=${{marginTop: 10, paddingInline: 0}}>Delete product<//><//>` : null}
   </div>`;
 }
@@ -1428,7 +1418,7 @@ function NewCustSheet({open, close, msg}){
   const save = () => { const n = f.name.trim(); if (!n) return msg('Enter a name'); open({kind: 'cust', id: A.addCust({name: n, phone: f.phone, start: f.start})}); };
   return html`<div>
     <${Form} layout="vertical">
-      <${Field} label="Name"><${Input} size="large" autoFocus value=${f.name} onChange=${e => setF({...f, name: e.target.value})} /><//>
+      <${Field} label="Name"><${Input} size="large" autoFocus maxLength=${200} value=${f.name} onChange=${e => setF({...f, name: e.target.value})} /><//>
       <${Field} label="Phone (optional)"><${Input} size="large" inputMode="tel" placeholder="09xx xxx xxxx" value=${f.phone} onChange=${e => setF({...f, phone: e.target.value})} /><//>
       <${Field} label="Starting balance (optional)" help="Utang they already had before using the app."><${Money} value=${f.start} onChange=${v => setF({...f, start: v})} /><//>
     <//>
@@ -1465,7 +1455,7 @@ function CustSheet({id, open, close, msg}){
       <${Button} size="large" block onClick=${() => open({kind: 'remind', id})}>Send reminder<//>
       ${c.reminded ? html`<div class="muted" style=${{fontSize: 13, marginTop: 6}}>Last reminded ${dateStr(c.reminded)}</div>` : null}
     </div>` : null}
-    <${Form} layout="vertical" style=${{marginTop: 12}}><${Field} label="Phone for customer login" help=${c.phone ? 'They see their utang when they log in with this number.' : 'Add their number so they can log in and see their utang.'}>
+    <${Form} layout="vertical" style=${{marginTop: 12}}><${Field} label="Phone" help="For sending SMS reminders.">
       <div style=${{display: 'flex', gap: 8}}><${Input} size="large" inputMode="tel" placeholder="0917 123 4567" value=${ph} onChange=${e => setPh(e.target.value)} />
       <${Button} size="large" onClick=${() => { const v = ph.trim() ? normPhone(ph) : ''; if (v === null) return msg('Enter an 11-digit mobile number, like 0917 123 4567'); A.setPhone(id, v); setPh(fmtPhone(v)); msg(v ? 'Phone saved' : 'Phone removed'); }}>Save<//></div>
     <//><//>
@@ -1476,17 +1466,17 @@ function CustSheet({id, open, close, msg}){
     <div class="btnrow" style=${{marginTop: 0}}><${Button} size="large" style=${{background: 'var(--sun)', color: 'var(--onsun)', border: 0, fontWeight: 700}} onClick=${record}>Record payment<//><${Button} size="large" danger onClick=${() => setAddOpen(!addOpen)}>Add utang<//></div>
     ${addOpen ? html`<${Card} size="small" style=${{marginTop: 12}}><${Form} layout="vertical">
         <${Field} label="Utang amount"><${Money} autoFocus value=${amt} onChange=${setAmt} onPressEnter=${addUtang} /><//>
-        <${Field} label="What for? (optional)"><${Input} size="large" value=${note} onChange=${e => setNote(e.target.value)} onPressEnter=${addUtang} /><//>
+        <${Field} label="What for? (optional)"><${Input} size="large" maxLength=${200} value=${note} onChange=${e => setNote(e.target.value)} onPressEnter=${addUtang} /><//>
         <${Button} type="primary" danger block size="large" onClick=${addUtang}>Add utang<//>
       <//><//>` : null}
     <div class="sub-title">History</div>
-    ${es.length ? html`<${List} size="small" dataSource=${es} renderItem=${e => html`<${List.Item} key=${e.id} actions=${[
+    ${es.length ? html`<${List} size="small" dataSource=${es} renderItem=${e => html`<${List.Item} key=${e.id} actions=${!canSee('delete') ? [] : [
         html`<${Popconfirm} key="d" title="Remove this entry?" okText="Remove" cancelText="Keep" okButtonProps=${{danger: true}} onConfirm=${() => A.delEntry(id, e.id)}><${Button} size="small" type="text" icon=${html`<${DeleteOutlined} />`} aria-label="Remove entry" /><//>`]}>
         <${List.Item.Meta} title=${entryLabel(e)} description=${dateStr(e.t)} />
         <span class=${'amt ' + (e.type === 'bayad' ? 'ok' : 'owe')}>${(e.type === 'bayad' ? '−' : '+') + peso(e.amt)}</span>
       <//>`} />` : html`<${Empty} image=${Empty.PRESENTED_IMAGE_SIMPLE} description="No utang records yet." />`}
-    <${Popconfirm} title=${'Delete ' + c.name + '?'} description=${b > 0 ? 'They still owe ' + peso(b) + '. Their whole history will be removed.' : 'Their whole history will be removed.'} okText="Delete" cancelText="Keep" okButtonProps=${{danger: true}} onConfirm=${() => { A.delCust(id); close(); }}>
-      <${Button} danger type="link" style=${{marginTop: 10, paddingInline: 0}}>Delete customer<//><//>
+    ${canSee('delete') ? html`<${Popconfirm} title=${'Delete ' + c.name + '?'} description=${b > 0 ? 'They still owe ' + peso(b) + '. Their whole history will be removed.' : 'Their whole history will be removed.'} okText="Delete" cancelText="Keep" okButtonProps=${{danger: true}} onConfirm=${() => { A.delCust(id); close(); }}>
+      <${Button} danger type="link" style=${{marginTop: 10, paddingInline: 0}}>Delete customer<//><//>` : null}
   </div>`;
 }
 
@@ -1533,8 +1523,8 @@ function SettingsSheet({open, close, msg}){
     r.readAsText(file);
   };
   return html`<div>
-    <${Form} layout="vertical"><${Field} label="Store name" help="Customers see this name."><div style=${{display: 'flex', gap: 8}}>
-      <${Input} size="large" value=${name} onChange=${e => setName(e.target.value)} onPressEnter=${() => A.setStoreName(name)} /><${Button} size="large" type="primary" onClick=${() => A.setStoreName(name)}>Save<//></div><//><//>
+    ${canSee('manage') ? html`<div><${Form} layout="vertical"><${Field} label="Store name" help="Customers see this name."><div style=${{display: 'flex', gap: 8}}>
+      <${Input} size="large" maxLength=${100} value=${name} onChange=${e => setName(e.target.value)} onPressEnter=${() => A.setStoreName(name)} /><${Button} size="large" type="primary" onClick=${() => A.setStoreName(name)}>Save<//></div><//><//>
     <div class="stats">
       <${Stat} v=${S.online ? 'Online' : 'Offline'} l="Connection" />
       <${Stat} v=${S.pending} l="Changes waiting to sync" />
@@ -1547,20 +1537,20 @@ function SettingsSheet({open, close, msg}){
       <//>
       <input id="restore-file" type="file" accept=".json,application/json" style=${{display: 'none'}} onChange=${e => { restore(e.target.files[0]); e.target.value = ''; }} />
     </div>
-    <p class="note">Backups from your earlier phone-only version can be restored here too.</p>
+    <p class="note">Backups from your earlier phone-only version can be restored here too.</p></div>` : null}
     <div class="sub-title">Language</div>
     <${LangSwitch} />
     <div class="sub-title">Account</div>
     <p class="muted" style=${{marginTop: 0}}>${'Logged in as ' + [...new Set([me.name, me.email].filter(Boolean))].join(', ') + '.'}</p>
     <${Popconfirm} disabled=${!S.pending} title=${S.pending + ' changes haven’t synced yet. Log out anyway?'} okText="Log out" cancelText="Cancel" okButtonProps=${{danger: true}} onConfirm=${() => { close(); logout(); }}>
       <${Button} size="large" block onClick=${S.pending ? undefined : () => { close(); logout(); }}>Log out<//><//>
-    <div class="sub-title">Demo</div>
+    ${canSee('manage') ? html`<div><div class="sub-title">Demo</div>
     <div class="btnrow" style=${{marginTop: 0}}>
       <${Popconfirm} title="Load the sample store?" description="Adds 12 products, 3 customers and a week of sales." okText="Load" cancelText="Cancel" onConfirm=${() => { loadSample(); close(); msg('Sample store loaded'); }}>
         <${Button} size="large">Load sample store<//><//>
       <${Popconfirm} title="Delete everything?" description="All products, customers, utang and sales are removed. This can’t be undone." okText="Delete everything" cancelText="Keep" okButtonProps=${{danger: true}} onConfirm=${() => { resetAll(); close(); msg('Store reset'); }}>
         <${Button} size="large" danger>Reset store<//><//>
-    </div>
+    </div></div>` : null}
   </div>`;
 }
 
@@ -1713,9 +1703,8 @@ const TL = {
   'Pack name': 'Tawag sa pack', 'Pieces': 'Ilang piraso', 'Pack price': 'Presyo ng pack', 'Past sales stay in your records.': 'Mananatili ang mga lumang benta.',
   'Add customer': 'Magdagdag ng suki', 'Total owed to you': 'Kabuuang utang sa iyo', 'Customers overdue': 'Suking lampas na', 'Customer overdue': 'Suking lampas na',
   'Has balance': 'May utang', 'All paid': 'Bayad na', 'Owes': 'May utang', 'Customer code:': 'Customer code:',
-  'Share it so they can check their utang.': 'Ibigay ito para makita nila ang utang nila.', 'Phone for customer login': 'Numero para makapag-login',
-  'They see their utang when they log in with this number.': 'Makikita nila ang utang nila kapag nag-login sila gamit ang numerong ito.',
-  'Add their number so they can log in and see their utang.': 'Ilagay ang numero nila para makita nila ang utang nila.',
+  'Share it so they can check their utang.': 'Ibigay ito para makita nila ang utang nila.', 'Phone': 'Numero',
+  'For sending SMS reminders.': 'Para sa pag-text ng paalala.', 'Not allowed': 'Hindi pwede',
   'Payment received': 'Bayad na natanggap', 'Payment received by GCash': 'Bayad sa GCash', 'Record payment': 'I-record ang bayad', 'Add utang': 'Magdagdag ng utang',
   'History': 'Kasaysayan', 'Utang amount': 'Halaga ng utang', 'What for? (optional)': 'Para saan? (opsyonal)', 'Delete customer': 'Burahin ang suki',
   'Earlier balance': 'Dating utang', 'No utang records yet.': 'Wala pang record ng utang.', 'Due date': 'Takdang bayad', 'None set': 'Wala pa',
@@ -1760,7 +1749,7 @@ const TL_RULES = [
   [/^Payment saved, (.+)$/, 'Na-save ang bayad, $1'], [/^GCash payment saved, (.+)$/, 'Na-save ang bayad sa GCash, $1'], [/^Added (.+) utang$/, 'Nadagdag ang $1 na utang'],
   [/^Offline, (\d+) waiting$/, 'Offline, $1 naghihintay'], [/^Syncing (\d+)…$/, 'Nagsi-sync ng $1…'], [/^Logged in as (.+)\.$/, 'Naka-login bilang $1.'],
   [/^(\d+) changes haven’t synced yet\. Log out anyway\?$/, 'May $1 pagbabago na hindi pa naka-sync. Mag-logout pa rin?'], [/^Check (.+) for the sign-in link\.$/, 'Tingnan ang $1 para sa sign-in link.'],
-  [/^You were removed from (.+)\. (\d+) changes were not saved\.$/, 'Inalis ka na sa $1. $2 pagbabago ang hindi na-save.'], [/^(.+) each$/, '$1 kada piraso'], [/^(.+) for (\d+) pcs$/, '$1 para sa $2 piraso']
+  [/^You were removed from (.+)\. (\d+) changes were not saved\.$/, 'Inalis ka na sa $1. $2 pagbabago ang hindi na-save.'], [/^(.+) each$/, '$1 kada piraso'], [/^(.+) for (\d+) pcs$/, '$1 para sa $2 piraso'], [/^Sold by (.+)$/, 'Ibinenta ni $1']
 ];
 let LANG = (() => { try { return localStorage.getItem('tindahan-lang') || 'tl'; } catch (e) { return 'tl'; } })();
 function translate(src){
