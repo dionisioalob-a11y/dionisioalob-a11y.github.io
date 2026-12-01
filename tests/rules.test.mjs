@@ -103,9 +103,9 @@ test('s1 invite cannot join s2', async () => {
   b.set(doc(d, 'users', 'X'), { store: 's2' });
   await assertFails(b.commit());
 });
-// Current behavior, not a goal: any signed-in user who has the code can mark it used without joining
-// (the invite rule can't see the rest of the batch cheaply). Harm is limited to wasting one code.
-test('signed-in user with a store can burn an invite without joining', () => assertSucceeds(updateDoc(doc(db('H'), 'invites', 'GOODCODE'), { used: 'H' })));
+// Marking an invite used is only allowed in the same batch that adds the person as a member.
+test('signed-in user cannot burn an invite without joining', () => assertFails(updateDoc(doc(db('H'), 'invites', 'GOODCODE'), { used: 'H' })));
+test('stranger cannot burn an invite without joining', () => assertFails(updateDoc(doc(db('X'), 'invites', 'GOODCODE'), { used: 'X' })));
 
 test('removed helper write fails', async () => {
   await assertSucceeds(deleteDoc(doc(db('O'), S, 'members', 'H')));

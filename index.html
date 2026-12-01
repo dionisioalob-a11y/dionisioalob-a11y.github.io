@@ -118,8 +118,11 @@ main.wrap{padding-top:14px;padding-bottom:190px} /* main.wrap so .wrap's padding
 .shell .footer{left:var(--navw)}
 .shell.wide main.wrap{padding-bottom:40px}
 .shell.wide .wrap{max-width:1280px}
-.shell.wide .stats{grid-template-columns:repeat(4,1fr)}
-.rail{position:sticky;top:0;height:100vh;overflow-y:auto;overflow-x:hidden;background:var(--surf);border-right:1.5px solid var(--line);padding:8px 8px calc(12px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;gap:4px}
+/* Wide stats: up to 4 per row, and the last row stretches so no empty boxes show. */
+.shell.wide .stats{display:flex;flex-wrap:wrap}
+.shell.wide .stats > *{flex:1 1 calc(25% - 10px);min-width:180px}
+/* Below the status bar on iPad/iPhone apps (env() is 0 in browsers). */
+.rail{position:sticky;top:env(safe-area-inset-top,0px);height:calc(100vh - env(safe-area-inset-top,0px));overflow-y:auto;overflow-x:hidden;background:var(--surf);border-right:1.5px solid var(--line);padding:8px 8px calc(12px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;gap:4px}
 .railtop{display:flex;align-items:center;gap:8px;height:56px;padding:0 6px;margin-bottom:6px}
 .menubtn{flex:none;width:48px;height:48px;border:0;border-radius:50%;background:transparent;color:var(--ink);font-size:20px;cursor:pointer;display:flex;align-items:center;justify-content:center}
 .menubtn:hover{background:var(--bg)}
@@ -148,7 +151,7 @@ main.wrap{padding-top:14px;padding-bottom:190px} /* main.wrap so .wrap's padding
 .syncstat{font-size:12px;font-weight:500;color:var(--mute);overflow:hidden;text-overflow:ellipsis}
 .railset.pend .syncstat{color:var(--ink)}
 .sell-wide{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:16px;align-items:start}
-.dock{position:sticky;top:120px;max-height:calc(100vh - 136px);overflow-y:auto;background:var(--surf);border:1.5px solid var(--line);border-radius:16px;padding:14px}
+.dock{position:sticky;top:calc(env(safe-area-inset-top,0px) + 120px);max-height:calc(100vh - env(safe-area-inset-top,0px) - 136px);overflow-y:auto;background:var(--surf);border:1.5px solid var(--line);border-radius:16px;padding:14px}
 .dock h2{font-family:var(--display);font-weight:800;font-size:20px;margin:0 0 6px}
 /* Small laptops and landscape tablets: narrower sale panel so products keep 3+ columns. */
 @media (max-width:1199px){ .sell-wide{grid-template-columns:minmax(0,1fr) 320px} }
