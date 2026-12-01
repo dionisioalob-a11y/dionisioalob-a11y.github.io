@@ -225,3 +225,34 @@ test('helper creates a customer whose lastEntry already existed fails', () =>
 test('owner sets bal directly', () => assertSucceeds(updateDoc(doc(db('O'), S, 'customers', 'c1'), { bal: 123, lastEntry: null })));
 test('owner creates an entry without touching the customer (restore, migration)', () => assertSucceeds(setDoc(doc(db('O'), S, 'entries', 'n2'), utang(10, { by: 'O' }))));
 test('customer bal must be a number', () => assertFails(updateDoc(doc(db('O'), S, 'customers', 'c1'), { bal: 'lots' })));
+
+// Review fixes: a deleted lastEntry can't be replayed, deletes of missing entries fail, store migration marker v.
+test('helper replays a deleted lastEntry ID alone fails', async () => {
+  await assertSucceeds(deleteDoc(doc(db('O'), S, 'entries', 'e1'))); // c1.lastEntry still names e1
+  await assertFails(setDoc(doc(db('H'), S, 'entries', 'e1'), utang(999)));
+});
+test('helper replays a deleted lastEntry ID with a fake bal update fails', async () => {
+  await assertSucceeds(deleteDoc(doc(db('O'), S, 'entries', 'e1')));
+  await assertFails(entryBatch('H', 'e1', utang(999), { bal: increment(0) }));
+});
+test('helper utang batch still succeeds after a deleted lastEntry', async () => {
+  await assertSucceeds(deleteDoc(doc(db('O'), S, 'entries', 'e1')));
+  await assertSucceeds(entryBatch('H', 'n3', utang(10)));
+});
+test('helper new customer with a starting balance still succeeds (review)', () => assertSucceeds(newCust('H', 50)));
+test('owner deletes a missing entry with a bal change in the same batch fails', () => {
+  const d = db('O'), b = writeBatch(d);
+  b.delete(doc(d, S, 'entries', 'gone'));
+  b.update(doc(d, S, 'customers', 'c1'), { bal: increment(-5) });
+  return assertFails(b.commit());
+});
+test('owner sets store v: 1', () => assertSucceeds(updateDoc(doc(db('O'), S), { v: 1 })));
+test('store v must be a number', () => assertFails(updateDoc(doc(db('O'), S), { v: 'x' })));
+test('helper sets store v fails', () => assertFails(updateDoc(doc(db('H'), S), { v: 1 })));
+test('new store may start with v: 1', () => {
+  const d = db('O2'), b = writeBatch(d);
+  b.set(doc(d, 'stores', 's2'), { name: 'N', owner: 'O2', created: 1, v: 1 });
+  b.set(doc(d, 'stores', 's2', 'members', 'O2'), { role: 'owner', name: 'O2', email: 'e', joined: 1 });
+  b.set(doc(d, 'users', 'O2'), { store: 's2' });
+  return assertSucceeds(b.commit());
+});

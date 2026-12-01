@@ -56,10 +56,11 @@ service cloud.firestore {
     match /stores/{sid} {
       allow read: if isMember(sid);
       allow create: if signedIn() && hasNoStore() && request.resource.data.owner == uid()
-        && str(request.resource.data, 'name') && keysIn(['name', 'owner', 'created'])
-        && num(request.resource.data, 'created') && usersAfter(sid)
+        && str(request.resource.data, 'name') && keysIn(['name', 'owner', 'created', 'v'])
+        && num(request.resource.data, 'created') && num(request.resource.data, 'v') && usersAfter(sid)
         && getAfter(/databases/$(database)/documents/stores/$(sid)/members/$(uid())).data.role == 'owner';
-      allow update: if isOwner(sid) && str(request.resource.data, 'name') && keysIn(['name', 'owner', 'created']) && num(request.resource.data, 'created');
+      // v: data-model version, set by the owner's app once balances are migrated (new stores start at 1)
+      allow update: if isOwner(sid) && str(request.resource.data, 'name') && keysIn(['name', 'owner', 'created', 'v']) && num(request.resource.data, 'created') && num(request.resource.data, 'v');
       allow delete: if isOwner(sid);
 
       match /members/{id} {
@@ -158,13 +159,17 @@ service cloud.firestore {
             && str(d, 'cust') && str(d, 'note') && str(d, 'via') && str(d, 'sale') && str(d, 'by');
         }
         allow read: if isMember(sid);
+        function custAt() { return /databases/$(database)/documents/stores/$(sid)/customers/$(request.resource.data.cust); }
         // Helpers: the customer's balance must change in the same batch (its lastEntry names this entry).
+        // This batch must have set lastEntry: an old lastEntry naming a deleted entry can't be replayed.
         // The owner is exempt: restore and migration write entries in bulk.
         allow create: if isMember(sid) && entryOk()
           && (isOwner(sid) || (request.resource.data.by == uid()
-            && getAfter(/databases/$(database)/documents/stores/$(sid)/customers/$(request.resource.data.cust)).data.get('lastEntry', null) == id));
+            && getAfter(custAt()).data.get('lastEntry', null) == id
+            && (!exists(custAt()) || get(custAt()).data.get('lastEntry', null) != id)));
         allow update: if isOwner(sid) && entryOk();
-        allow delete: if isOwner(sid);
+        // Only an existing entry: deleting a missing one would still apply its batch's balance change.
+        allow delete: if isOwner(sid) && resource != null;
       }
     }
   }
