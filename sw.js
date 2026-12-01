@@ -1,7 +1,7 @@
 // Tindahan offline support: keeps the app files on the phone so it opens without internet.
-const CACHE = 'tindahan-v2';
+const CACHE = 'tindahan-v3';
 // Must match the firebase-*-compat.js <script src> versions in index.html.
-const SDK = ['app', 'auth', 'firestore', 'app-check'].map(n => `https://www.gstatic.com/firebasejs/10.14.1/firebase-${n}-compat.js`);
+const SDK = ['app', 'auth', 'firestore', 'app-check'].map(n => `https://www.gstatic.com/firebasejs/13.4.0/firebase-${n}-compat.js`);
 const FILES = ['./', './index.html', './privacy.html', './manifest.json', './icon-192.png', './icon-512.png', './icon-maskable-512.png', ...SDK];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
