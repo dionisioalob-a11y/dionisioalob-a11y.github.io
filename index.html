@@ -108,6 +108,11 @@ main{padding-top:14px;padding-bottom:190px}
 .navbtn:hover{background:var(--bg)}
 .navbtn[aria-current="page"]{background:var(--brand);color:var(--onbrand)}
 .navbtn:focus-visible{outline:3px solid var(--sun);outline-offset:2px}
+.sell-wide{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:16px;align-items:start}
+.dock{position:sticky;top:120px;max-height:calc(100vh - 136px);overflow-y:auto;background:var(--surf);border:1.5px solid var(--line);border-radius:16px;padding:14px}
+.dock h2{font-family:var(--display);font-weight:800;font-size:20px;margin:0 0 6px}
+/* Small laptops and landscape tablets: narrower sidebar and sale panel so products keep 3+ columns. */
+@media (max-width:1199px){ .shell.wide{grid-template-columns:172px minmax(0,1fr)} .sell-wide{grid-template-columns:minmax(0,1fr) 320px} }
 </style>
 </head>
 <body>
@@ -1382,7 +1387,8 @@ function ReportView(){
 }
 
 /* ================= Owner drawers ================= */
-function CartSheet({open, close, msg}){
+// docked: shown beside the products on wide screens, so there's nothing to close.
+function CartSheet({open, close, msg, docked}){
   const [method, setMethod] = useState('cash');
   const [cash, setCash] = useState(null);
   const [ref, setRef] = useState('');
@@ -1421,7 +1427,7 @@ function CartSheet({open, close, msg}){
     <//>
     <div class="btnrow"><${Button} size="large" type="primary" danger=${method === 'utang'} style=${method === 'cash' ? {background: 'var(--sun)', color: 'var(--onsun)', border: 0, fontWeight: 700} : {fontWeight: 700}} onClick=${complete}>
       ${method === 'utang' ? 'Choose customer' : method === 'gcash' ? 'Complete GCash sale' : 'Complete cash sale'}<//></div>
-    <div class="btnrow"><${Button} onClick=${close}>Keep selling<//><${Button} danger type="text" onClick=${() => { A.clearCart(); close(); }}>Clear sale<//></div>
+    <div class="btnrow">${docked ? null : html`<${Button} onClick=${close}>Keep selling<//>`}<${Button} danger type="text" onClick=${() => { A.clearCart(); if (!docked) close(); }}>Clear sale<//></div>
   </div>`;
 }
 
@@ -1701,7 +1707,13 @@ function OwnerApp(){
     </div></header>`;
   const body = html`<main class="wrap">
       ${S.banner ? html`<${Alert} style=${{marginBottom: 12}} type="info" showIcon message=${S.banner} />` : null}
-      ${tab === 'sell' ? html`<${SellView} open=${open} />` : tab === 'sales' ? html`<${SalesView} open=${open} />` : tab === 'stock' ? html`<${StockView} open=${open} />`
+      ${tab === 'sell' && wide ? html`<div class="sell-wide">
+          <${SellView} open=${open} />
+          <aside class="dock" aria-label="Current sale"><h2>Current sale</h2>
+            <${CartSheet} key=${n > 0 ? 'busy' : 'empty'} docked open=${open} close=${close} msg=${msg} />
+          </aside>
+        </div>`
+        : tab === 'sell' ? html`<${SellView} open=${open} />` : tab === 'sales' ? html`<${SalesView} open=${open} />` : tab === 'stock' ? html`<${StockView} open=${open} />`
         : tab === 'utang' ? html`<${UtangView} open=${open} />` : html`<${ReportView} />`}
     </main>`;
   // Panels slide up on phones and open on the right on tablets and laptops.
