@@ -1,0 +1,98 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function uid() { return request.auth.uid; }
+    function memberDoc(sid) { return /databases/$(database)/documents/stores/$(sid)/members/$(uid()); }
+    function isMember(sid) { return signedIn() && exists(memberDoc(sid)); }
+    function isOwner(sid) { return signedIn() && exists(memberDoc(sid)) && get(memberDoc(sid)).data.role == 'owner'; }
+    // optional string field: absent, or a string of at most 200 chars
+    function str(d, k) { return !(k in d) || (d[k] is string && d[k].size() <= 200); }
+    // "no store" = users/{uid} missing or store null (pre-batch state)
+    function hasNoStore() {
+      let u = /databases/$(database)/documents/users/$(uid());
+      return !exists(u) || get(u).data.get('store', null) == null;
+    }
+    function onlyKeys(keys) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys); }
+
+    match /users/{id} {
+      allow read: if signedIn() && uid() == id;
+      allow write: if signedIn() && uid() == id
+        && (request.resource == null || request.resource.data.get('store', null) == null
+            || existsAfter(/databases/$(database)/documents/stores/$(request.resource.data.store)/members/$(id)));
+    }
+
+    match /invites/{code} {
+      allow get: if signedIn();
+      allow create: if isOwner(request.resource.data.store)
+        && request.resource.data.by == uid() && request.resource.data.used == null
+        && request.resource.data.expires is number;
+      allow delete: if isOwner(resource.data.store);
+      // joiner marks it used (single use, unexpired); only `used` may change
+      allow update: if signedIn() && resource.data.used == null
+        && resource.data.expires > request.time.toMillis()
+        && request.resource.data.used == uid()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['used']);
+    }
+
+    match /stores/{sid} {
+      allow read: if isMember(sid);
+      allow create: if signedIn() && hasNoStore() && request.resource.data.owner == uid()
+        && str(request.resource.data, 'name')
+        && getAfter(/databases/$(database)/documents/stores/$(sid)/members/$(uid())).data.role == 'owner';
+      allow update, delete: if isOwner(sid) && str(request.resource.data, 'name');
+
+      match /members/{id} {
+        allow read: if isMember(sid) || uid() == id;
+        allow delete: if isOwner(sid);
+        allow create: if signedIn() && id == uid() && hasNoStore()
+          && str(request.resource.data, 'name') && str(request.resource.data, 'email')
+          && (
+            // owner: the store is created in this same batch
+            (request.resource.data.role == 'owner' && !exists(/databases/$(database)/documents/stores/$(sid))
+              && getAfter(/databases/$(database)/documents/stores/$(sid)).data.owner == uid())
+            ||
+            // helper: valid, unused, unexpired invite for this store, marked used in this batch
+            (request.resource.data.role == 'helper'
+              && get(/databases/$(database)/documents/invites/$(request.resource.data.invite)).data.store == sid
+              && get(/databases/$(database)/documents/invites/$(request.resource.data.invite)).data.used == null
+              && get(/databases/$(database)/documents/invites/$(request.resource.data.invite)).data.expires > request.time.toMillis()
+              && getAfter(/databases/$(database)/documents/invites/$(request.resource.data.invite)).data.used == uid())
+          );
+      }
+
+      match /products/{id} {
+        allow read: if isMember(sid);
+        allow create, delete: if isOwner(sid);
+        allow update: if isOwner(sid) || (isMember(sid) && onlyKeys(['stock']));
+      }
+
+      match /sales/{id} {
+        allow read: if isMember(sid);
+        allow create: if isMember(sid)
+          && request.resource.data.items is list && request.resource.data.items.size() <= 100
+          && str(request.resource.data, 'cust') && str(request.resource.data, 'ref') && str(request.resource.data, 'pay')
+          && (isOwner(sid)
+              || (request.resource.data.by == uid() && !('voided' in request.resource.data)));
+        allow update, delete: if isOwner(sid);
+      }
+
+      match /customers/{id} {
+        allow read: if isMember(sid);
+        allow create: if isMember(sid) && str(request.resource.data, 'name') && str(request.resource.data, 'phone');
+        allow update: if (isOwner(sid) || (isMember(sid) && onlyKeys(['phone', 'due', 'reminded'])))
+          && str(request.resource.data, 'name') && str(request.resource.data, 'phone');
+        allow delete: if isOwner(sid);
+      }
+
+      match /entries/{id} {
+        allow read: if isMember(sid);
+        allow create: if isMember(sid) && str(request.resource.data, 'note') && str(request.resource.data, 'via')
+          && (isOwner(sid) || request.resource.data.by == uid());
+        allow update: if isOwner(sid);
+        allow delete: if isOwner(sid);
+      }
+    }
+  }
+}

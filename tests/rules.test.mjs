@@ -1,0 +1,101 @@
+import { test, before, beforeEach, after } from 'node:test';
+import { readFileSync } from 'node:fs';
+import { initializeTestEnvironment, assertSucceeds, assertFails } from '@firebase/rules-unit-testing';
+import { doc, getDoc, getDocs, collection, setDoc, updateDoc, deleteDoc, writeBatch, increment } from 'firebase/firestore';
+
+let env;
+const S = 'stores/s1';
+const FUTURE = Date.now() + 3600e3, PAST = Date.now() - 3600e3;
+const db = (uid) => env.authenticatedContext(uid).firestore();
+const sale = (by, extra = {}) => ({ t: Date.now(), date: '2026-12-01', items: [], sub: 10, disc: 0, total: 10, pay: 'cash', cust: '', paid: 10, change: 0, ref: '', by, ...extra });
+
+before(async () => {
+  env = await initializeTestEnvironment({ projectId: 'tindahan-test', firestore: { rules: readFileSync('firestore.rules', 'utf8'), host: '127.0.0.1', port: 8080 } });
+});
+after(() => env.cleanup());
+beforeEach(async () => {
+  await env.clearFirestore();
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    const d = ctx.firestore();
+    await setDoc(doc(d, S), { name: 'S1', owner: 'O', created: 1 });
+    await setDoc(doc(d, S, 'members', 'O'), { role: 'owner', name: 'O', email: 'o@x', joined: 1 });
+    await setDoc(doc(d, S, 'members', 'H'), { role: 'helper', name: 'H', email: 'h@x', joined: 1 });
+    await setDoc(doc(d, 'users', 'O'), { store: 's1' });
+    await setDoc(doc(d, 'users', 'H'), { store: 's1' });
+    await setDoc(doc(d, S, 'products', 'p1'), { name: 'Rice', price: 50, cost: 40, stock: 10, low: 2, packName: '', packSize: 0, packPrice: 0 });
+    await setDoc(doc(d, S, 'sales', 'a1'), sale('H'));
+    await setDoc(doc(d, S, 'customers', 'c1'), { name: 'Ana', phone: '', due: '', reminded: 0 });
+    await setDoc(doc(d, S, 'entries', 'e1'), { cust: 'c1', t: 1, type: 'utang', amt: 5, note: '', via: '', by: 'H' });
+    await setDoc(doc(d, 'invites', 'GOODCODE'), { store: 's1', expires: FUTURE, by: 'O', used: null });
+    await setDoc(doc(d, 'invites', 'OLDCODE2'), { store: 's1', expires: PAST, by: 'O', used: null });
+    await setDoc(doc(d, 'invites', 'USEDCODE'), { store: 's1', expires: FUTURE, by: 'O', used: 'Z' });
+  });
+});
+
+const join = (uid, code, role = 'helper') => {
+  const d = db(uid), b = writeBatch(d);
+  b.set(doc(d, S, 'members', uid), { role, name: uid, email: uid + '@x', joined: 2, invite: code });
+  b.update(doc(d, 'invites', code), { used: uid });
+  b.set(doc(d, 'users', uid), { store: 's1' });
+  return b.commit();
+};
+const createStore = (uid, sid) => {
+  const d = db(uid), b = writeBatch(d);
+  b.set(doc(d, 'stores', sid), { name: 'N', owner: uid, created: 1 });
+  b.set(doc(d, 'stores', sid, 'members', uid), { role: 'owner', name: uid, email: uid + '@x', joined: 1 });
+  b.set(doc(d, 'users', uid), { store: sid });
+  return b.commit();
+};
+
+test('owner creates store in one batch', () => assertSucceeds(createStore('O2', 's2')));
+test('user with a store cannot create another', () => assertFails(createStore('O', 's3')));
+
+test('stranger cannot read s1 products', () => assertFails(getDocs(collection(db('X'), S, 'products'))));
+test('helper reads s1 products', () => assertSucceeds(getDocs(collection(db('H'), S, 'products'))));
+
+test('helper creates sale with by==H', () => assertSucceeds(setDoc(doc(db('H'), S, 'sales', 'n1'), sale('H'))));
+test('helper sale with by==O fails', () => assertFails(setDoc(doc(db('H'), S, 'sales', 'n1'), sale('O'))));
+test('helper sale with voided:true fails', () => assertFails(setDoc(doc(db('H'), S, 'sales', 'n1'), sale('H', { voided: true }))));
+test('helper sale with 101 items fails', () => assertFails(setDoc(doc(db('H'), S, 'sales', 'n1'), sale('H', { items: Array(101).fill({ id: 'p1', qty: 1 }) }))));
+
+test('helper voids sale (update) fails', () => assertFails(updateDoc(doc(db('H'), S, 'sales', 'a1'), { voided: true, vt: 1 })));
+test('owner voids sale', () => assertSucceeds(updateDoc(doc(db('O'), S, 'sales', 'a1'), { voided: true, vt: 1 })));
+
+test('helper updates product stock only (increment)', () => assertSucceeds(updateDoc(doc(db('H'), S, 'products', 'p1'), { stock: increment(-1) })));
+test('helper changes price fails', () => assertFails(updateDoc(doc(db('H'), S, 'products', 'p1'), { price: 1 })));
+test('helper creates product fails', () => assertFails(setDoc(doc(db('H'), S, 'products', 'p2'), { name: 'x', price: 1, cost: 1, stock: 1, low: 1, packName: '', packSize: 0, packPrice: 0 })));
+test('helper deletes product fails', () => assertFails(deleteDoc(doc(db('H'), S, 'products', 'p1'))));
+
+test('helper creates customer', () => assertSucceeds(setDoc(doc(db('H'), S, 'customers', 'c2'), { name: 'Ben', phone: '', due: '', reminded: 0 })));
+test('helper updates phone/due/reminded', () => assertSucceeds(updateDoc(doc(db('H'), S, 'customers', 'c1'), { phone: '09', due: '2026-12-05', reminded: 2 })));
+test('helper renames customer fails', () => assertFails(updateDoc(doc(db('H'), S, 'customers', 'c1'), { name: 'Zed' })));
+test('helper deletes customer fails', () => assertFails(deleteDoc(doc(db('H'), S, 'customers', 'c1'))));
+
+const entry = (by) => ({ cust: 'c1', t: 2, type: 'start', amt: 5, note: '', via: '', by });
+test('helper creates start entry with by==H', () => assertSucceeds(setDoc(doc(db('H'), S, 'entries', 'n1'), entry('H'))));
+test('helper entry with by==O fails', () => assertFails(setDoc(doc(db('H'), S, 'entries', 'n1'), entry('O'))));
+test('helper deletes entry fails', () => assertFails(deleteDoc(doc(db('H'), S, 'entries', 'e1'))));
+test('owner deletes entry', () => assertSucceeds(deleteDoc(doc(db('O'), S, 'entries', 'e1'))));
+
+test('owner creates invite for s1', () => assertSucceeds(setDoc(doc(db('O'), 'invites', 'NEWCODE2'), { store: 's1', expires: FUTURE, by: 'O', used: null })));
+test('helper creates invite fails', () => assertFails(setDoc(doc(db('H'), 'invites', 'NEWCODE2'), { store: 's1', expires: FUTURE, by: 'H', used: null })));
+test('X gets invite by code', () => assertSucceeds(getDoc(doc(db('X'), 'invites', 'GOODCODE'))));
+test('X lists invites fails', () => assertFails(getDocs(collection(db('X'), 'invites'))));
+
+test('X joins with valid invite', () => assertSucceeds(join('X', 'GOODCODE')));
+test('X joins with expired invite fails', () => assertFails(join('X', 'OLDCODE2')));
+test('X joins with used invite fails', () => assertFails(join('X', 'USEDCODE')));
+test('X joins as role owner fails', () => assertFails(join('X', 'GOODCODE', 'owner')));
+test('O2 (owns s2) joins s1 with valid invite fails', async () => {
+  await assertSucceeds(createStore('O2', 's2'));
+  await assertFails(join('O2', 'GOODCODE'));
+});
+
+test('removed helper write fails', async () => {
+  await assertSucceeds(deleteDoc(doc(db('O'), S, 'members', 'H')));
+  await assertFails(setDoc(doc(db('H'), S, 'sales', 'n1'), sale('H')));
+});
+test('helper deletes another member fails', () => assertFails(deleteDoc(doc(db('H'), S, 'members', 'O'))));
+test('owner removes helper', () => assertSucceeds(deleteDoc(doc(db('O'), S, 'members', 'H'))));
+
+test('string field of 201 chars fails', () => assertFails(setDoc(doc(db('H'), S, 'customers', 'c2'), { name: 'a'.repeat(201), phone: '', due: '', reminded: 0 })));
