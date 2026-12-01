@@ -97,22 +97,26 @@ main.wrap{padding-top:14px;padding-bottom:190px} /* main.wrap so .wrap's padding
 .otp-code{font-family:var(--display);font-weight:800;letter-spacing:.12em}
 /* Tablets and laptops: phones (<640px) keep the layout above unchanged. */
 @media (min-width:640px){ .wrap{max-width:900px} .auth .wrap{max-width:640px} }
-.shell.wide{display:grid;grid-template-columns:200px minmax(0,1fr);min-height:100vh}
+/* Tablets and laptops (640px+): slim nav rail on the left instead of the bottom tab bar. */
+.shell{display:grid;grid-template-columns:84px minmax(0,1fr);min-height:100vh}
+.shell main.wrap{padding-bottom:96px} /* room for the cart bar on portrait tablets */
+.shell .footer{left:84px}
+.shell.wide main.wrap{padding-bottom:40px}
 .shell.wide .wrap{max-width:1280px}
-.shell.wide main{padding-bottom:40px}
 .shell.wide .stats{grid-template-columns:repeat(4,1fr)}
-.sidebar{position:sticky;top:0;height:100vh;overflow-y:auto;background:var(--surf);border-right:1.5px solid var(--line);padding:16px 10px calc(16px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;gap:4px}
-.sidebar .brandname{font-family:var(--display);font-weight:800;font-size:22px;color:var(--brand);padding:4px 12px 14px}
-.navbtn{display:flex;align-items:center;gap:12px;width:100%;padding:10px 12px;border:0;border-radius:12px;background:transparent;color:var(--ink);font-family:inherit;font-weight:600;font-size:15px;line-height:1.2;cursor:pointer;text-align:left}
-.navbtn .anticon{font-size:18px}
+.rail{position:sticky;top:0;height:100vh;overflow-y:auto;background:var(--surf);border-right:1.5px solid var(--line);padding:12px 6px calc(12px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;align-items:stretch;gap:6px}
+.rail .brandmark{display:block;width:40px;height:40px;border-radius:12px;margin:2px auto 10px}
+.navbtn{display:flex;flex-direction:column;align-items:center;gap:4px;width:100%;padding:8px 2px;border:0;border-radius:14px;background:transparent;color:var(--ink);font-family:inherit;font-weight:600;font-size:12px;line-height:1.2;cursor:pointer;text-align:center}
+.navbtn .anticon{font-size:20px}
 .navbtn:hover{background:var(--bg)}
 .navbtn[aria-current="page"]{background:var(--brand);color:var(--onbrand)}
-.navbtn:focus-visible{outline:3px solid var(--sun);outline-offset:2px}
+.navbtn:focus-visible{outline:3px solid var(--brand);outline-offset:2px}
+.navbtn[aria-current="page"]:focus-visible{outline-color:var(--sun)}
 .sell-wide{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:16px;align-items:start}
 .dock{position:sticky;top:120px;max-height:calc(100vh - 136px);overflow-y:auto;background:var(--surf);border:1.5px solid var(--line);border-radius:16px;padding:14px}
 .dock h2{font-family:var(--display);font-weight:800;font-size:20px;margin:0 0 6px}
-/* Small laptops and landscape tablets: narrower sidebar and sale panel so products keep 3+ columns. */
-@media (max-width:1199px){ .shell.wide{grid-template-columns:172px minmax(0,1fr)} .sell-wide{grid-template-columns:minmax(0,1fr) 320px} }
+/* Small laptops and landscape tablets: narrower sale panel so products keep 3+ columns. */
+@media (max-width:1199px){ .sell-wide{grid-template-columns:minmax(0,1fr) 320px} }
 </style>
 </head>
 <body>
@@ -1261,12 +1265,12 @@ function useHashTab(names, dflt){
   useEffect(() => { const h = () => setTab(read()); window.addEventListener('hashchange', h); return () => window.removeEventListener('hashchange', h); }, []);
   return [tab, v => { location.hash = v; setTab(v); }];
 }
-// True on tablets in landscape and laptops; switches live on rotate or resize.
-function useWide(){
-  const mq = window.matchMedia('(min-width: 900px)');
-  const [wide, setWide] = useState(mq.matches);
-  useEffect(() => { const h = e => setWide(e.matches); mq.addEventListener('change', h); return () => mq.removeEventListener('change', h); }, []);
-  return wide;
+// True when the screen is at least px wide; switches live on rotate or resize.
+function useMinWidth(px){
+  const mq = window.matchMedia(`(min-width: ${px}px)`);
+  const [on, setOn] = useState(mq.matches);
+  useEffect(() => { const h = e => setOn(e.matches); mq.addEventListener('change', h); return () => mq.removeEventListener('change', h); }, []);
+  return on;
 }
 
 /* ================= Owner views ================= */
@@ -1683,7 +1687,8 @@ function OwnerApp(){
   const {message} = AntApp.useApp();
   const msg = m => message.open({content: m, type: 'info'});
   const [tab, setTab] = useHashTab(['sell', 'sales', 'stock', 'utang', 'report'], 'sell');
-  const wide = useWide();
+  const rail = useMinWidth(640); // tablets and laptops: nav rail instead of the bottom tab bar
+  const wide = useMinWidth(900); // landscape tablets and laptops: docked sale and right-side panels
   const [sheet, setSheet] = useState(null);
   const open = s => setSheet({...s, key: newId()});
   const close = () => setSheet(null);
@@ -1721,16 +1726,18 @@ function OwnerApp(){
     </main>`;
   // One tree for both sizes (same child positions), so crossing 900px keeps open panels and typed input.
   // Panels slide up on phones and open on the right on tablets and laptops.
-  return html`<div class=${wide ? 'shell wide' : ''}>
-    ${wide ? html`<nav class="sidebar" aria-label="Tabs">
-      <div class="brandname">Tindahan</div>
+  const cartBar = tab === 'sell' && n > 0 ? html`<${Button} className="cartbtn" block onClick=${() => open({kind: 'cart'})}><span>${n} item${n > 1 ? 's' : ''}</span><span>Review, ${peso(saleTotal())}</span><//>` : null;
+  // Phones: bottom tab bar. Tablets/laptops: nav rail, plus a cart bar on portrait tablets (the sale docks at 900px+).
+  return html`<div class=${rail ? 'shell' + (wide ? ' wide' : '') : ''}>
+    ${rail ? html`<nav class="rail" aria-label="Tabs">
+      <img class="brandmark" src="icon-192.png" alt="Tindahan" width="40" height="40" />
       ${tabs.map(([v, Icon, t]) => html`<button key=${v} class="navbtn" aria-current=${tab === v ? 'page' : undefined} onClick=${() => setTab(v)}><${Icon} /><span>${t}</span></button>`)}
     </nav>` : null}
     <div>${header}${body}</div>
-    ${wide ? null : html`<div class="footer"><div class="wrap">
-      ${tab === 'sell' && n > 0 ? html`<${Button} className="cartbtn" block onClick=${() => open({kind: 'cart'})}><span>${n} item${n > 1 ? 's' : ''}</span><span>Review, ${peso(saleTotal())}</span><//>` : null}
+    ${!rail ? html`<div class="footer"><div class="wrap">
+      ${cartBar}
       <${Segmented} block value=${tab} onChange=${setTab} options=${tabs.map(([v, Icon, t]) => ({value: v, label: tabLabel(Icon, t)}))} />
-    </div></div>`}
+    </div></div>` : !wide && cartBar ? html`<div class="footer"><div class="wrap">${cartBar}</div></div>` : null}
     <${Drawer} open=${!!shown} onClose=${close} title=${title} destroyOnClose
       placement=${wide ? 'right' : 'bottom'} width=${wide ? 440 : undefined} height=${wide ? undefined : 'auto'}
       styles=${wide ? undefined : {wrapper: {height: 'auto', maxHeight: '88vh'}, body: {maxHeight: 'calc(88vh - 56px)', overflow: 'auto'}}}>
@@ -1818,7 +1825,7 @@ function NoStoreScreen(){
 
 /* ================= Language (English / Taglish) ================= */
 const TL = {
-  'Sell': 'Magbenta', 'Tabs': 'Mga tab', 'Sales': 'Benta', 'Stock': 'Stock', 'Utang': 'Utang', 'Report': 'Ulat',
+  'Sell': 'Magbenta', 'Tabs': 'Mga tab', 'Nothing in this sale yet.': 'Wala pang laman ang benta.', 'Sales': 'Benta', 'Stock': 'Stock', 'Utang': 'Utang', 'Report': 'Ulat',
   'Sales today': 'Benta ngayong araw', 'Saved': 'Naka-save', 'Offline': 'Offline',
   'Search products': 'Hanapin ang produkto', 'Out of stock': 'Ubos na', 'Few left': 'Paubos na', 'In stock': 'Meron pa',
   'Other amount': 'Ibang halaga', 'Current sale': 'Kasalukuyang benta', 'Subtotal': 'Subtotal', 'Discount': 'Discount', 'Total': 'Kabuuan',

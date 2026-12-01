@@ -65,3 +65,10 @@ to use the space on bigger screens, as at a shop counter, and to stay exactly as
 - Screenshots at 390, 768, 1024 and 1440px wide, for Sell (empty cart and with items), Stock, Utang,
   Report and one right-side panel, in light and dark mode.
 - At 390px wide the screens must match today's layout.
+
+## Change (2026-12-01): nav rail
+
+The owner chose a slim **nav rail everywhere from 640px**, not the bottom bar at 640–899px or the wide
+sidebar at 900px and up. The rail is 84px wide: the app icon at the top, then the five tabs with the icon
+above the label. On portrait tablets (640–899px), which have no docked sale yet, a slim cart bar
+("N items, Review") stays at the bottom, beside the rail. Phones (under 640px) are unchanged.
