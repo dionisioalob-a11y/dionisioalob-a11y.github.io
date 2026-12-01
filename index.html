@@ -846,8 +846,16 @@ const CONFIG = {apiKey: 'REPLACE_ME', authDomain: 'REPLACE_ME.firebaseapp.com', 
 const SITE_KEY = 'REPLACE_WITH_RECAPTCHA_ENTERPRISE_SITE_KEY'; // App Check, see SETUP.md
 const LOCAL = location.hostname === 'localhost' && location.protocol !== 'capacitor:';
 firebase.initializeApp(LOCAL ? {...CONFIG, projectId: 'demo-tindahan'} : CONFIG);
+// iPhone app (Capacitor): sign-in and App Check go through native plugins.
+const NATIVE = !!window.Capacitor?.isNativePlatform();
 // Off on the emulator, in the Capacitor app (native App Attest) and until SETUP.md is done.
 if (!LOCAL && location.protocol !== 'capacitor:' && !SITE_KEY.startsWith('REPLACE')) firebase.appCheck().activate(new firebase.appCheck.ReCaptchaEnterpriseProvider(SITE_KEY), true);
+// iPhone app: App Attest tokens from the native plugin, handed to the JS SDK. Off until SETUP.md is done.
+if (NATIVE && !CONFIG.apiKey.startsWith('REPLACE')){
+  const AC = Capacitor.Plugins.FirebaseAppCheck;
+  AC.initialize({isTokenAutoRefreshEnabled: true}).catch(e => console.error(e));
+  firebase.appCheck().activate(new firebase.appCheck.CustomProvider({getToken: () => AC.getToken().then(r => ({token: r.token, expireTimeMillis: r.expireTimeMillis}))}), true);
+}
 const auth = firebase.auth(), fs = firebase.firestore();
 if (LOCAL){ auth.useEmulator('http://localhost:9099'); fs.useEmulator('localhost', 8080); }
 fs.enablePersistence({synchronizeTabs: true}).catch(e => { if (e.code !== 'failed-precondition' && e.code !== 'unimplemented') console.error(e); });
@@ -855,6 +863,16 @@ let sid = null, me = null;
 const ref = sub => fs.doc(`stores/${sid}/${sub}`);
 const col = name => fs.collection(`stores/${sid}/${name}`);
 const isOwner = () => S.role === 'owner';
+// iPhone app: popups don't work in the web view, so the plugin signs in natively and returns tokens for the JS SDK.
+async function nativeCredential(pid){
+  const FA = Capacitor.Plugins.FirebaseAuthentication;
+  if (pid === 'google.com'){
+    const {credential: c} = await FA.signInWithGoogle({skipNativeAuth: true});
+    return firebase.auth.GoogleAuthProvider.credential(c.idToken, c.accessToken);
+  }
+  const {credential: c} = await FA.signInWithApple({skipNativeAuth: true});
+  return new firebase.auth.OAuthProvider('apple.com').credential({idToken: c.idToken, rawNonce: c.nonce});
+}
 
 /* ================= Store ================= */
 const S = {
@@ -1046,6 +1064,7 @@ const removeMember = uid => ref('members/' + uid).delete().catch(fail);
 async function reauth(){
   const u = auth.currentUser, pid = (u.providerData[0] || {}).providerId;
   if (pid === 'google.com' || pid === 'apple.com'){
+    if (NATIVE){ await u.reauthenticateWithCredential(await nativeCredential(pid)); return true; }
     await u.reauthenticateWithPopup(pid === 'google.com' ? new firebase.auth.GoogleAuthProvider() : new firebase.auth.OAuthProvider('apple.com'));
     return true;
   }
@@ -1687,8 +1706,9 @@ function SignInScreen(){
   const [sent, setSent] = useState(false);
   const fail = e => { if (e && ['auth/popup-closed-by-user', 'auth/cancelled-popup-request'].includes(e.code)) return; console.error(e); msg('Couldn’t sign in. Try again.'); };
   const withProvider = p => auth.signInWithPopup(p).catch(e => e && e.code === 'auth/popup-blocked' ? auth.signInWithRedirect(p).catch(fail) : fail(e));
-  const google = () => withProvider(new firebase.auth.GoogleAuthProvider());
-  const apple = () => { const p = new firebase.auth.OAuthProvider('apple.com'); p.addScope('email'); p.addScope('name'); withProvider(p); };
+  const native = pid => nativeCredential(pid).then(c => auth.signInWithCredential(c)).catch(fail);
+  const google = () => NATIVE ? native('google.com') : withProvider(new firebase.auth.GoogleAuthProvider());
+  const apple = () => { if (NATIVE) return native('apple.com'); const p = new firebase.auth.OAuthProvider('apple.com'); p.addScope('email'); p.addScope('name'); withProvider(p); };
   const sendLink = () => {
     const v = email.trim();
     if (!/^\S+@\S+\.\S+$/.test(v)) return msg('Enter your email address');
@@ -1701,8 +1721,8 @@ function SignInScreen(){
       <${Button} type="primary" size="large" block disabled=${!S.online} onClick=${google}>Sign in with Google<//>
       <${Button} size="large" block disabled=${!S.online} onClick=${apple}>Sign in with Apple<//>
     </div>
-    <div class="sub-title">Or use your email</div>
-    ${sent ? html`<${Alert} type="success" showIcon message=${'Check ' + email.trim() + ' for the sign-in link.'} />` : html`<div style=${{display: 'flex', gap: 8}}>
+    ${NATIVE ? null : html`<div class="sub-title">Or use your email</div>`}
+    ${NATIVE ? null : sent ? html`<${Alert} type="success" showIcon message=${'Check ' + email.trim() + ' for the sign-in link.'} />` : html`<div style=${{display: 'flex', gap: 8}}>
       <${Input} size="large" type="email" inputMode="email" autoComplete="email" placeholder="you@example.com" aria-label="Email" value=${email} onChange=${e => setEmail(e.target.value)} onPressEnter=${sendLink} />
       <${Button} size="large" disabled=${!S.online} onClick=${sendLink}>Send link<//></div>`}
     <div style=${{textAlign: 'center', marginTop: 16}}><a href="privacy.html" style=${{color: 'var(--mute)', fontSize: 13}}>Privacy policy</a></div>

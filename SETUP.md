@@ -87,3 +87,39 @@ App Check makes Firestore accept calls only from the real app.
 - Shared with third parties: No (Google Firebase acts as our processor).
 - Encrypted in transit: Yes.
 - Users can request deletion: Yes, in the app (Settings > Delete my account) and by email. Deletion URL: the privacy page.
+
+## iPhone app (App Store, Capacitor)
+
+The iPhone app bundles the web files (Apple guideline 4.2), so **every web fix needs a new App Store
+build** to reach iPhone-app users. Web and Android users get fixes on their next open.
+
+Needs a Mac with Xcode and CocoaPods (`sudo gem install cocoapods`), or a cloud Mac build service.
+The `ios/` Xcode project is in the repo, made on Windows without `pod install`.
+
+1. Firebase console > Project settings > Add app > iOS. Bundle ID `ph.tindahan.app`. Download
+   `GoogleService-Info.plist` and add it in Xcode to `ios/App/App` (drag into the App group, tick
+   "Copy items if needed" and the App target). Never commit it to a public repo.
+2. Google sign-in: open `GoogleService-Info.plist`, copy `REVERSED_CLIENT_ID`. In Xcode > App target >
+   Info > URL Types, add a URL type with that value as the URL Scheme.
+3. Sign in with Apple: in Xcode > App target > Signing & Capabilities, pick your team and add the
+   **Sign in with Apple** capability. In the Apple Developer site, the App ID `ph.tindahan.app` must have
+   Sign in with Apple enabled (Xcode does this with automatic signing).
+4. App Check: Signing & Capabilities > add **App Attest**; set its environment to `production` in
+   `App.entitlements` for release builds. Register the iOS app with App Attest in Firebase (App Check
+   step 2 above). Native App Check stays off until `CONFIG` in `index.html` is filled in.
+5. Build: `npm install`, then `npm run build:ios`. It copies the app into `www/` with the Firebase SDK
+   downloaded locally (no gstatic URLs), then syncs it into `ios/` and runs `pod install`.
+   `ios/App/Podfile` must keep the line
+   `pod 'CapacitorFirebaseAuthentication/Google', :path => '../../node_modules/@capacitor-firebase/authentication'`
+   under "Add your Pods here", or Google sign-in is not compiled in. If `ios/` is ever lost, run
+   `npx cap add ios && npm run build:ios`, re-add that Podfile line and redo steps 1 to 4.
+6. `npx cap open ios`. Test on a simulator, then on a real iPhone: Google and Apple sign-in, sell
+   offline and close the app then reopen online (it syncs), and Delete my account.
+7. Product > Archive, then Distribute App > App Store Connect. In App Store Connect create the app,
+   add the build to TestFlight first, then submit. Privacy policy URL: `https://<host>/Tindahan/privacy.html`.
+
+**App Store privacy labels.**
+- Data linked to the user: Contact info (name, email address), User content (store records, customer
+  names, phone numbers, debts), Identifiers (user ID).
+- Used for: App functionality. Not used for tracking, advertising or analytics. Nothing is sold.
+- Account deletion: in the app (Settings > Delete my account).

@@ -4,11 +4,19 @@
   "type": "module",
   "scripts": {
     "test": "node --test tests/model.test.mjs",
-    "test:rules": "firebase emulators:exec --only firestore \"node --test tests/rules.test.mjs\""
+    "test:rules": "firebase emulators:exec --only firestore \"node --test tests/rules.test.mjs\"",
+    "build:ios": "node scripts/build-www.mjs && npx cap sync ios"
   },
   "devDependencies": {
+    "@capacitor/cli": "6.2.4",
     "@firebase/rules-unit-testing": "^3.0.4",
     "firebase": "10.14.1",
     "firebase-tools": "13"
+  },
+  "dependencies": {
+    "@capacitor-firebase/app-check": "6.3.1",
+    "@capacitor-firebase/authentication": "6.3.1",
+    "@capacitor/core": "6.2.4",
+    "@capacitor/ios": "6.2.4"
   }
 }

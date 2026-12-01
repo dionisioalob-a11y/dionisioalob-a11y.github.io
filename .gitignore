@@ -4,3 +4,4 @@ ios/App/Pods/
 android/build/
 *.keystore
 firestore-debug.log
+www/
