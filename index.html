@@ -1035,6 +1035,7 @@ const commitOps = ops => Promise.all(chunk(ops).map(part => { const b = fs.batch
 // {products, sales, customers, entries} of records with ids; the id is the doc key, never a field.
 const putAll = data => commitOps(STORE_COLS.flatMap(n => (data[n] || []).map(({id, ...d}) => [ref(n + '/' + id), d])));
 
+const voiding = new Set(); // sale IDs with a void in progress
 const A = {
   add(pid, unit){
     const p = S.products[pid]; if (!p) return;
@@ -1069,25 +1070,33 @@ const A = {
     return {id, ...sale};
   },
   async voidSale(id){
-    const f = findSale(id); if (!f || f.s.voided) return;
-    const s = f.s, vt = Date.now();
-    // Sales older than today aren't live: update the loaded copy so the list shows the void at once.
-    const old = recent && recent.find(x => x.id === id); if (old){ old.voided = true; old.vt = vt; rebuildDays(); emit(); }
-    notify('Sale voided');
-    // The utang entry is entries/{saleId}; older sales' entries have random IDs, found by query (cache when offline).
-    let es = [];
-    if (s.pay === 'utang' && S.custs[s.cust]) try { es = docsOf(await col('entries').where('sale', '==', id).get()); } catch (e) { console.error(e); }
-    const b = fs.batch();
-    // One batch: if the void is refused, the stock and utang changes are refused with it.
-    b.update(ref('sales/' + id), {voided: true, vt});
-    (s.items || []).forEach(i => { if (i.pid && S.products[i.pid]) b.update(ref('products/' + i.pid), {stock: inc(i.qty * (i.per || 1))}); });
-    if (s.pay === 'utang' && S.custs[s.cust]){
-      const ids = [...new Set([id, ...es.map(e => e.id)])];
-      ids.forEach(x => b.delete(ref('entries/' + x)));
-      b.update(ref('customers/' + s.cust), {bal: inc(-(es.length ? r2(sum(es, e => e.amt)) : s.total))});
-      dropEntries(ids);
-    }
-    b.commit().catch(fail);
+    const f = findSale(id); if (!f || f.s.voided || voiding.has(id)) return;
+    voiding.add(id); // a second tap while the query below runs must not start a second void
+    try {
+      const s = f.s, c = s.pay === 'utang' && S.custs[s.cust];
+      // The sale's utang entries (entries/{saleId}, or random IDs on older sales). The server says which exist;
+      // a cache that has none can't tell "removed" from "not loaded", so void nothing until online.
+      let es = [];
+      if (c){
+        let q; try { q = await col('entries').where('sale', '==', id).get(); } catch (e) { console.error(e); }
+        if (!q || (q.empty && q.metadata.fromCache)) return notify('Connect to the internet to void this utang sale');
+        es = q.docs;
+      }
+      const vt = Date.now(), b = fs.batch();
+      // One batch: if the void is refused, the stock and utang changes are refused with it.
+      b.update(ref('sales/' + id), {voided: true, vt});
+      (s.items || []).forEach(i => { if (i.pid && S.products[i.pid]) b.update(ref('products/' + i.pid), {stock: inc(i.qty * (i.per || 1))}); });
+      if (es.length){
+        const ids = es.map(d => d.id);
+        es.forEach(d => b.delete(d.ref));
+        b.update(ref('customers/' + s.cust), {bal: inc(-r2(sum(es, d => d.data().amt))), ...(ids.includes(c.lastEntry) ? {lastEntry: null} : {})});
+        dropEntries(ids);
+      }
+      b.commit().catch(fail);
+      // Sales older than today aren't live: update the loaded copy so the list shows the void at once.
+      const old = recent && recent.find(x => x.id === id); if (old){ old.voided = true; old.vt = vt; rebuildDays(); emit(); }
+      notify('Sale voided');
+    } finally { voiding.delete(id); }
   },
   saveProduct(p){ const {id, ...d} = p; ref('products/' + id).set(d, {merge: true}).catch(fail); },
   adj(id, d){ const p = S.products[id]; if (!p || (d < 0 && (+p.stock || 0) <= 0)) return; ref('products/' + id).update({stock: inc(d)}).catch(fail); },
@@ -1114,14 +1123,17 @@ const A = {
   setPhone(id, phone){ ref('customers/' + id).update({phone: phone || null}).catch(fail); },
   delEntry(id, e){
     const r = ref('entries/' + e.id), b = fs.batch();
-    b.delete(r); b.update(ref('customers/' + id), {bal: inc(-balDelta(e))});
+    // A removed entry must not stay named in lastEntry (rules: a helper can't reuse a lastEntry ID anyway).
+    const last = (S.custs[id] || {}).lastEntry === e.id ? {lastEntry: null} : {};
+    b.delete(r); b.update(ref('customers/' + id), {bal: inc(-balDelta(e)), ...last});
     track([r.path], b.commit()).catch(fail); dropEntries([e.id]);
   },
+  // Server read only: a cached read could miss entries and leave them behind.
   async delCust(id){
     const c = S.custs[id]; if (!c) return;
+    let es;
+    try { es = (await col('entries').where('cust', '==', id).get({source: 'server'})).docs; } catch (e) { console.error(e); return notify(NO_SERVER); }
     notify('Customer deleted');
-    let es = [];
-    try { es = (await col('entries').where('cust', '==', id).get()).docs; } catch (e) { console.error(e); }
     chunk(es.map(d => d.ref)).forEach(refs => { const b = fs.batch(); refs.forEach(r => b.delete(r)); track(refs.map(r => r.path), b.commit()).catch(fail); });
     dropEntries(es.map(d => d.id));
     del(ref('customers/' + id)).catch(fail);
@@ -1285,7 +1297,7 @@ function stopListeners(){
   unsubs.forEach(u => u()); unsubs = []; pend = {}; lost = 0; unacked.clear();
   Object.assign(S, {products: {}, days: {}, custs: {}, members: {}, storeName: 'Tindahan', pending: 0, pendingSales: 0, cart: {}, disc: 0});
   savedCart = ''; oldSales = {}; liveSales = []; recent = null; recentState = 'idle'; monthCache = {};
-  todayEntries = []; recentEntries = null; monthEntries = {}; migrated = false; custServer = false;
+  todayEntries = []; recentEntries = null; monthEntries = {}; migrating = false; custServer = false; storeV = null;
   if (histStop) histStop(); histStop = null;
 }
 // Denied reads mean removal only if the server says our member doc is gone; otherwise keep the cache (unsynced sales).
@@ -1322,16 +1334,20 @@ function loadRecent(){
     .then(([q, qe]) => { recent = docsOf(q); recentEntries = docsOf(qe); recentState = 'done'; rebuildDays(); emit(); })
     .catch(e => { console.error(e); recentState = 'error'; emit(); });
 }
-// Owner, once per session, after the first server snapshot of customers: give customers without bal one from their entries.
-let migrated = false, custServer = false;
+// Owner, once per store (until stores/{sid}.v is set; server snapshots only): recompute every customer's bal
+// from all entries. Increments, so helper writes made before or during the migration are kept.
+// On failure it runs again on the next snapshot.
+let migrating = false, custServer = false, storeV = null;
 function migrateBalances(){
-  if (migrated || !custServer || !isOwner()) return;
-  const need = Object.values(S.custs).filter(c => c.bal === undefined);
-  migrated = true; if (!need.length) return;
+  if (migrating || storeV !== 0 || !custServer || !isOwner()) return;
+  migrating = true;
   col('entries').get({source: 'server'}).then(q => {
-    const bals = balancesOf(docsOf(q));
-    chunk(need).forEach(part => { const b = fs.batch(); part.forEach(c => b.update(ref('customers/' + c.id), {bal: bals[c.id] || 0, lastEntry: null})); b.commit().catch(fail); });
-  }).catch(e => { console.error(e); migrated = false; });
+    const bals = balancesOf(docsOf(q)), diff = c => r2((bals[c.id] || 0) - (+c.bal || 0));
+    const fix = Object.values(S.custs).filter(c => c.bal === undefined || diff(c) !== 0);
+    return Promise.all(chunk(fix).map(part => { const b = fs.batch(); part.forEach(c => b.update(ref('customers/' + c.id), {bal: inc(diff(c))})); return b.commit(); }));
+  }).then(() => fs.doc('stores/' + sid).update({v: 1}))
+    .then(() => { storeV = 1; }, e => console.error(e))
+    .then(() => { migrating = false; });
 }
 const since30 = () => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - 30); return d.getTime(); };
 function openStore(s){
@@ -1349,7 +1365,7 @@ function openStore(s){
   }));
   // Own member doc: its pending state is already counted by the members listener.
   on(ref('members/' + me.uid), null, d => { if (d.exists){ S.role = d.data().role; migrateBalances(); } else if (!d.metadata.fromCache) removed(); });
-  on(fs.doc('stores/' + sid), 'store', d => { if (d.exists) S.storeName = d.data().name || 'Tindahan'; });
+  on(fs.doc('stores/' + sid), 'store', d => { if (d.exists){ S.storeName = d.data().name || 'Tindahan'; if (!d.metadata.fromCache){ storeV = d.data().v || 0; migrateBalances(); } } });
   on(col('members'), 'members', q => { S.members = byId(q); });
   on(col('products'), 'products', q => { S.products = byId(q); });
   on(col('customers'), 'customers', q => { S.custs = byId(q); if (!q.metadata.fromCache){ custServer = true; migrateBalances(); } });
@@ -1378,7 +1394,7 @@ async function noStoreYet(){
 async function createStore(name){
   await noStoreYet();
   const s = fs.collection('stores').doc(), now = Date.now(), b = fs.batch();
-  b.set(s, {name, owner: me.uid, created: now});
+  b.set(s, {name, owner: me.uid, created: now, v: 1}); // v: 1, nothing to migrate
   b.set(s.collection('members').doc(me.uid), {role: 'owner', name: me.name, email: me.email, joined: now});
   b.set(fs.doc('users/' + me.uid), {store: s.id});
   await b.commit();
@@ -2148,7 +2164,7 @@ const TL = {
   'Create store': 'Gumawa ng tindahan', 'Join store': 'Sumali', 'Enter a store name': 'Ilagay ang pangalan ng tindahan', 'Enter the join code': 'Ilagay ang join code',
   'Something went wrong. Try again.': 'May mali. Subukan ulit.', 'Leave your current store first': 'Umalis muna sa kasalukuyang tindahan mo',
   'That code doesn’t exist': 'Walang ganyang code', 'That code has expired. Ask for a new one': 'Expired na ang code. Humingi ng bago', 'That code was already used': 'Nagamit na ang code na iyan',
-  'Couldn’t reach your store. Check the internet and reopen the app.': 'Hindi maabot ang tindahan mo. Tingnan ang internet at buksan ulit ang app.',
+  'Connect to the internet to void this utang sale': 'Kumonekta sa internet para ma-void ang utang na benta na ito', 'Couldn’t reach your store. Check the internet and reopen the app.': 'Hindi maabot ang tindahan mo. Tingnan ang internet at buksan ulit ang app.',
   'Couldn’t load some records. Reopen the page to try again.': 'May mga record na hindi na-load. Buksan ulit ang page.',
   'Can’t reach your store’s records right now.': 'Hindi maabot ang mga record ng tindahan mo ngayon.',
   'No products yet. Ask the store owner to add them.': 'Wala pang produkto. Sabihan ang may-ari ng tindahan na magdagdag.',

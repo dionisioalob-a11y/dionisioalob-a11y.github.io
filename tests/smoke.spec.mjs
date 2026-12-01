@@ -294,9 +294,87 @@ test('owner app gives old customers (no bal) a balance from their entries', asyn
     b.set(db.doc(`stores/${sid}/customers/old`), {name: 'Lola Old', phone: null, due: null, reminded: null});
     b.set(db.doc(`stores/${sid}/entries/old1`), {cust: 'old', t: 1, type: 'start', amt: 100, note: null, by: u.uid});
     b.set(db.doc(`stores/${sid}/entries/old2`), {cust: 'old', t: 2, type: 'bayad', amt: 30, note: null, via: 'cash', by: u.uid});
+    b.update(db.doc('stores/' + sid), {v: firebase.firestore.FieldValue.delete()}); // a store from before balances
     await b.commit();
   });
   await page.reload();
   await page.evaluate(() => { location.hash = 'utang'; });
   await expect.poll(() => peso(page.locator('.list-card .ant-list-item', {hasText: 'Lola Old'}).locator('.amt'))).toBe(70);
+});
+
+test('voiding an utang sale whose row was removed leaves the balance alone', async ({page}) => {
+  await newStore(page);
+  const stock0 = await stockOf(page, 'Rice, 1 kg');
+  await page.evaluate(() => { location.hash = 'utang'; });
+  const row = page.locator('.list-card .ant-list-item', {hasText: 'Aling Nena'});
+  const owed0 = await peso(row.locator('.amt'));
+  expect(owed0).toBeGreaterThan(58);
+  await page.evaluate(() => { location.hash = 'sell'; });
+  await page.locator('.tile', {hasText: 'Rice'}).first().click();
+  await page.locator('.cartbtn').click();
+  await page.locator('.ant-drawer-open .ant-segmented-item', {hasText: 'Utang'}).click();
+  await page.getByRole('button', {name: 'Choose customer'}).click();
+  await page.locator('.ant-drawer-open .ant-list-item', {hasText: 'Aling Nena'}).click();
+  await closePanel(page);
+  await page.evaluate(() => { location.hash = 'utang'; });
+  await expect.poll(() => peso(row.locator('.amt'))).toBe(owed0 + 58);
+  // Owner removes the sale's utang row (newest first), then voids the sale.
+  await row.click();
+  await page.locator('.ant-drawer-open .ant-list-sm .ant-list-item').first().getByRole('button', {name: 'Remove entry'}).click();
+  await page.locator('.ant-popover').getByRole('button', {name: 'Remove'}).click();
+  await page.keyboard.press('Escape');
+  await expect.poll(() => peso(row.locator('.amt'))).toBe(owed0);
+  await expect(page.locator('.pillbtn')).toHaveText('Saved', {timeout: 20_000});
+  await page.evaluate(() => { location.hash = 'sales'; });
+  await page.locator('.list-card .ant-list-item').first().click();
+  await page.locator('.ant-drawer-open').getByRole('button', {name: 'Void sale'}).click();
+  await page.locator('.ant-popover').getByRole('button', {name: 'Void sale'}).click();
+  await page.evaluate(() => { location.hash = 'sell'; });
+  await expect.poll(() => stockOf(page, 'Rice, 1 kg')).toBe(stock0);
+  await expect(page.locator('.pillbtn')).toHaveText('Saved', {timeout: 20_000});
+  await page.evaluate(() => { location.hash = 'utang'; });
+  await expect.poll(() => peso(row.locator('.amt'))).toBe(owed0);
+});
+
+// Rules-free writes through the emulator's REST API (Bearer owner), for data shaped like an older app version.
+const EMU = 'http://127.0.0.1:8080/v1/projects/demo-tindahan/databases/(default)/documents/';
+const enc = v => v === null ? {nullValue: null} : typeof v === 'number' ? (Number.isInteger(v) ? {integerValue: String(v)} : {doubleValue: v}) : {stringValue: v};
+const adminSet = (request, path, data, mask) => request.patch(EMU + path + (mask ? '?' + mask.map(f => 'updateMask.fieldPaths=' + f).join('&') : ''),
+  {headers: {Authorization: 'Bearer owner'}, data: {fields: Object.fromEntries(Object.entries(data).map(([k, v]) => [k, enc(v)]))}});
+
+test('a helper write before the owner migrates still ends with the right balance', async ({page, browser, request}) => {
+  await newStore(page);
+  const sid = await page.evaluate(async () => (await firebase.firestore().doc('users/' + firebase.auth().currentUser.uid).get()).data().store);
+  await page.goto('about:blank'); // the owner's app is closed while the old data is set up and the helper writes
+  const ok = r => expect(r.ok()).toBe(true);
+  ok(await adminSet(request, `stores/${sid}`, {}, ['v'])); // store from before balances: no v
+  ok(await adminSet(request, `stores/${sid}/customers/old`, {name: 'Lola Old', phone: null, due: null, reminded: null}));
+  ok(await adminSet(request, `stores/${sid}/entries/old1`, {cust: 'old', t: 1, type: 'start', amt: 500, note: null, by: 'x'}));
+  ok(await adminSet(request, 'invites/MGRATE22', {store: sid, expires: Date.now() + 3600e3, by: 'x', used: null}));
+
+  const ctx = await browser.newContext({serviceWorkers: 'block', viewport: PHONE});
+  const h = await ctx.newPage();
+  await h.addInitScript(() => { try { localStorage.setItem('tindahan-lang', 'en'); } catch (e) {} });
+  await h.goto('/');
+  await h.waitForFunction(() => window.firebase && firebase.auth);
+  await h.evaluate(async e => { await firebase.auth().createUserWithEmailAndPassword(e, 'secret123'); }, `helper-${Date.now()}@test.dev`);
+  await h.getByRole('button', {name: 'Join a store'}).click();
+  await h.getByRole('textbox').first().fill('MGRATE22');
+  await h.getByRole('button', {name: 'Join store'}).click();
+  await expect(h.locator('.tile').first()).toBeVisible();
+  await h.addStyleTag({content: '.firebase-emulator-warning{display:none!important}'});
+  await h.evaluate(() => { location.hash = 'utang'; });
+  await h.locator('.list-card .ant-list-item', {hasText: 'Lola Old'}).click();
+  await h.locator('.ant-drawer-open').getByRole('button', {name: 'Add utang'}).first().click();
+  await h.locator('.ant-drawer-open .ant-card .ant-form-item', {hasText: 'Utang amount'}).locator('input').fill('20');
+  await h.locator('.ant-drawer-open .ant-card').getByRole('button', {name: 'Add utang'}).click();
+  await expect(h.locator('.ant-drawer-open .ant-list-sm')).toContainText('+₱20');
+  // Wait until the server has the helper's write (bal 20: the helper's app knew no earlier balance).
+  await expect.poll(async () => ((await (await request.get(EMU + `stores/${sid}/customers/old`, {headers: {Authorization: 'Bearer owner'}})).json()).fields.bal || {}).integerValue, {timeout: 20_000}).toBe('20');
+  await ctx.close();
+
+  await page.goto('/');
+  await page.addStyleTag({content: '.firebase-emulator-warning{display:none!important}'});
+  await page.evaluate(() => { location.hash = 'utang'; });
+  await expect.poll(() => peso(page.locator('.list-card .ant-list-item', {hasText: 'Lola Old'}).locator('.amt')), {timeout: 20_000}).toBe(520);
 });
