@@ -25,7 +25,7 @@ Done once for the whole app, not per store.
    ```
    npm install
    npx firebase login
-   npx firebase deploy --only firestore:rules --project <project-id>
+   npx firebase deploy --only firestore:rules --project tindahan-ph-app
    ```
 
    Deploy again whenever `firestore.rules` changes.
