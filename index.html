@@ -58,6 +58,20 @@ main.wrap{padding-top:14px;padding-bottom:190px} /* main.wrap so .wrap's padding
 .tile.out.ant-card{opacity:.45}
 .packbtn.ant-btn{margin-top:8px;align-self:stretch;display:flex;justify-content:center;align-items:center;font-weight:600;border-color:var(--brand);color:var(--brand)}
 .qbadge{background:var(--sun);color:var(--onsun);border-radius:99px;padding:0 9px;font-weight:800;font-size:14px;min-width:26px;text-align:center;align-self:flex-start}
+/* Sell: search + Tiles/List switch, and the list view */
+.sellbar{display:flex;gap:8px;align-items:center}
+.sellbar .ant-input-search{flex:1;min-width:0}
+.plist{margin-top:10px;background:var(--surf);border:1px solid var(--line);border-radius:16px;overflow:hidden}
+.prow{display:flex;align-items:center;gap:10px;min-height:58px;padding:8px 12px;border-top:1px solid var(--line);cursor:pointer;user-select:none}
+.prow:first-child{border-top:0}
+.prow:hover{background:var(--bg)}
+.prow:focus-visible{outline:3px solid var(--brand);outline-offset:-3px}
+.prow.in-cart{box-shadow:inset 4px 0 0 var(--brand)}
+.prow.out{opacity:.45}
+.prow-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.prow .tile-price{margin-top:0;font-size:18px;white-space:nowrap}
+.prow .packbtn.ant-btn{margin-top:0;align-self:center;flex:none}
+.prow .qbadge{align-self:center}
 .amt{font-family:var(--display);font-weight:800;font-size:18px;white-space:nowrap;font-variant-numeric:tabular-nums}
 .amt.owe{color:var(--red)} .amt.ok{color:var(--brand)}
 .stats{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px}
@@ -801,7 +815,7 @@ if (!window.React || !window.ReactDOM || !window.antd || !window.icons || !windo
 const html = htm.bind(React.createElement);
 const {useState, useEffect, useReducer} = React;
 const {ConfigProvider, theme, App: AntApp, Button, Input, InputNumber, Card, List, Tag, Drawer, Empty, Popconfirm, Segmented, Alert, Form, Spin, Switch, DatePicker} = antd;
-const {PlusOutlined, MinusOutlined, DeleteOutlined, ShopOutlined, InboxOutlined, TeamOutlined, BarChartOutlined, UnorderedListOutlined, EditOutlined, MenuOutlined} = icons;
+const {PlusOutlined, MinusOutlined, DeleteOutlined, ShopOutlined, InboxOutlined, TeamOutlined, BarChartOutlined, UnorderedListOutlined, EditOutlined, MenuOutlined, AppstoreOutlined, BarsOutlined} = icons;
 
 /* ================= Helpers ================= */
 /* MODEL:BEGIN */
@@ -1293,6 +1307,9 @@ function useMinWidth(px){
 /* ================= Owner views ================= */
 function SellView({open}){
   const [q, setQ] = useState('');
+  // Tiles or list; each device remembers its own choice.
+  const [view, setViewState] = useState(() => { try { return localStorage.getItem('tindahan-view') === 'list' ? 'list' : 'tiles'; } catch (e) { return 'tiles'; } });
+  const setView = v => { setViewState(v); try { localStorage.setItem('tindahan-view', v); } catch (e) {} };
   const ps = Object.values(S.products).sort((a, b) => a.name.localeCompare(b.name));
   if (!ps.length) return html`<${Card}><${Empty} description=${canSee('productEdit') ? 'No products yet. Add what you sell, or load a sample store to try things out.' : 'No products yet. Ask the store owner to add them.'}>
     ${canSee('productEdit') ? html`<div style=${{display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap'}}>
@@ -1300,18 +1317,32 @@ function SellView({open}){
       <${Button} onClick=${() => { loadSample(); notify('Sample store loaded'); }}>Load sample store<//>
     </div>` : null}<//><//>`;
   const f = ps.filter(p => !q.trim() || p.name.toLowerCase().includes(q.trim().toLowerCase()));
+  const packBtn = (p, pk) => hasPack(p) ? html`<${Button} size="small" className="packbtn" onClick=${e => { e.stopPropagation(); A.add(p.id, 'pack'); }}>
+    <span>${packName(p)} ${peso(p.packPrice)}</span>${pk ? html`<span class="qbadge" style=${{marginLeft: 6}}>${pk}</span>` : null}<//>` : null;
+  const state = p => { const c = S.cart[p.id] || 0, pk = S.cart[p.id + '|pack'] || 0, st = +p.stock || 0; return {c, pk, st, cls: (c || pk ? ' in-cart' : '') + (st <= 0 && !c && !pk ? ' out' : '')}; };
   return html`<div>
-    <${Input.Search} size="large" placeholder="Search products" aria-label="Search products" allowClear value=${q} onChange=${e => setQ(e.target.value)} />
-    <div class="grid">${f.map(p => {
-      const c = S.cart[p.id] || 0, pk = S.cart[p.id + '|pack'] || 0, st = +p.stock || 0;
-      return html`<${Card} key=${p.id} className=${'tile' + (c || pk ? ' in-cart' : '') + (st <= 0 && !c && !pk ? ' out' : '')} onClick=${() => A.add(p.id)}>
+    <div class="sellbar">
+      <${Input.Search} size="large" placeholder="Search products" aria-label="Search products" allowClear value=${q} onChange=${e => setQ(e.target.value)} />
+      <${Segmented} size="large" aria-label="Product view" value=${view} onChange=${setView}
+        options=${[{value: 'tiles', icon: html`<${AppstoreOutlined} />`, title: 'Tiles'}, {value: 'list', icon: html`<${BarsOutlined} />`, title: 'List'}]} />
+    </div>
+    ${view === 'list' ? html`<div class="plist">${f.map(p => {
+      const {c, pk, st, cls} = state(p);
+      return html`<div key=${p.id} class=${'prow' + cls} role="button" tabIndex="0" onClick=${() => A.add(p.id)} onKeyDown=${e => { if (e.key === 'Enter' || e.key === ' '){ e.preventDefault(); A.add(p.id); } }}>
+        <div class="prow-main"><span class="tile-name">${p.name}</span><span class=${'tile-stock' + (isLow(p) ? ' low' : '')}>${stockLabel(st)}</span></div>
+        ${packBtn(p, pk)}
+        <span class="tile-price">${peso(p.price)}</span>
+        ${c ? html`<span class="qbadge">${c}</span>` : null}
+      </div>`;
+    })}</div>` : html`<div class="grid">${f.map(p => {
+      const {c, pk, st, cls} = state(p);
+      return html`<${Card} key=${p.id} className=${'tile' + cls} onClick=${() => A.add(p.id)}>
         <div style=${{display: 'flex', justifyContent: 'space-between', gap: 6}}><span class="tile-name">${p.name}</span>${c ? html`<span class="qbadge">${c}</span>` : null}</div>
         <span class="tile-price">${peso(p.price)}</span>
         <span class=${'tile-stock' + (isLow(p) ? ' low' : '')}>${stockLabel(st)}</span>
-        ${hasPack(p) ? html`<${Button} size="small" className="packbtn" onClick=${e => { e.stopPropagation(); A.add(p.id, 'pack'); }}>
-          <span>${packName(p)} ${peso(p.packPrice)}</span>${pk ? html`<span class="qbadge" style=${{marginLeft: 6}}>${pk}</span>` : null}<//>` : null}
+        ${packBtn(p, pk)}
       <//>`;
-    })}</div>
+    })}</div>`}
     ${f.length ? null : html`<${Empty} style=${{marginTop: 24}} description=${'No products match “' + q + '”.'} />`}
   </div>`;
 }
@@ -1846,7 +1877,7 @@ function NoStoreScreen(){
 
 /* ================= Language (English / Taglish) ================= */
 const TL = {
-  'Sell': 'Magbenta', 'Tabs': 'Mga tab', 'Collapse menu': 'Itago ang menu', 'Expand menu': 'Ipakita ang menu', 'Nothing in this sale yet.': 'Wala pang laman ang benta.', 'Sales': 'Benta', 'Stock': 'Stock', 'Utang': 'Utang', 'Report': 'Ulat',
+  'Sell': 'Magbenta', 'Tabs': 'Mga tab', 'Tiles': 'Tiles', 'List': 'Listahan', 'Product view': 'Ayos ng produkto', 'Collapse menu': 'Itago ang menu', 'Expand menu': 'Ipakita ang menu', 'Nothing in this sale yet.': 'Wala pang laman ang benta.', 'Sales': 'Benta', 'Stock': 'Stock', 'Utang': 'Utang', 'Report': 'Ulat',
   'Sales today': 'Benta ngayong araw', 'Saved': 'Naka-save', 'Offline': 'Offline',
   'Search products': 'Hanapin ang produkto', 'Out of stock': 'Ubos na', 'Few left': 'Paubos na', 'In stock': 'Meron pa',
   'Other amount': 'Ibang halaga', 'Current sale': 'Kasalukuyang benta', 'Subtotal': 'Subtotal', 'Discount': 'Discount', 'Total': 'Kabuuan',
