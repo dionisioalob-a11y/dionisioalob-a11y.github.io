@@ -99,3 +99,26 @@ test('helper deletes another member fails', () => assertFails(deleteDoc(doc(db('
 test('owner removes helper', () => assertSucceeds(deleteDoc(doc(db('O'), S, 'members', 'H'))));
 
 test('string field of 201 chars fails', () => assertFails(setDoc(doc(db('H'), S, 'customers', 'c2'), { name: 'a'.repeat(201), phone: '', due: '', reminded: 0 })));
+
+test('helper sale with extra 201-char field fails', () => assertFails(setDoc(doc(db('H'), S, 'sales', 'n1'), sale('H', { junk: 'a'.repeat(201) }))));
+test('helper entry with bad type fails', () => assertFails(setDoc(doc(db('H'), S, 'entries', 'n1'), { ...entry('H'), type: 'zzz' })));
+
+test('owner nulls users doc fails', () => assertFails(setDoc(doc(db('O'), 'users', 'O'), { store: null })));
+test('removed helper nulls users doc succeeds', async () => {
+  await env.withSecurityRulesDisabled((c) => deleteDoc(doc(c.firestore(), S, 'members', 'H')));
+  await assertSucceeds(setDoc(doc(db('H'), 'users', 'H'), { store: null }));
+});
+test('user nulls doc then creates second store fails', async () => {
+  await assertFails(setDoc(doc(db('O'), 'users', 'O'), { store: null }));
+  await assertFails(createStore('O', 's3'));
+});
+
+test('owner deletes store', () => assertSucceeds(deleteDoc(doc(db('O'), S))));
+test('helper deletes store fails', () => assertFails(deleteDoc(doc(db('H'), S))));
+test('owner deletes own member while store exists fails', () => assertFails(deleteDoc(doc(db('O'), S, 'members', 'O'))));
+test('owner delete-account order works', async () => {
+  await assertSucceeds(deleteDoc(doc(db('O'), S, 'members', 'H')));
+  await assertSucceeds(deleteDoc(doc(db('O'), S)));
+  await assertSucceeds(deleteDoc(doc(db('O'), S, 'members', 'O')));
+  await assertSucceeds(deleteDoc(doc(db('O'), 'users', 'O')));
+});
