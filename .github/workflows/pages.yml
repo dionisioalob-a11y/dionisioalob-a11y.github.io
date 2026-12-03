@@ -49,7 +49,8 @@ jobs:
 
   # The app itself: Firebase Hosting and firestore.rules, only after the tests pass (same as npm run deploy).
   firebase:
-    needs: test
+    # After deploy too: two runs where both jobs ran side by side lost the Pages artifact.
+    needs: [test, deploy]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
