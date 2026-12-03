@@ -463,3 +463,30 @@ test('the 7-day report picks up a sale another phone synced late, once its copy 
   await page.locator('.ant-segmented-item', {hasText: '7 days'}).click();
   await expect.poll(() => peso(total)).toBeCloseTo(s0 + 777, 2);
 });
+
+test('a payment for a customer deleted on another phone says it wasn’t recorded', async ({page, context, request}) => {
+  await newStore(page);
+  await expect(page.locator('.pillbtn')).toHaveText('Saved', {timeout: 20_000});
+  const {sid, cid} = await page.evaluate(async () => {
+    const db = firebase.firestore(), sid = (await db.doc('users/' + firebase.auth().currentUser.uid).get()).data().store;
+    return {sid, cid: (await db.collection(`stores/${sid}/customers`).where('name', '==', 'Aling Nena').get()).docs[0].id};
+  });
+  await context.setOffline(true);
+  await page.evaluate(() => { location.hash = 'utang'; });
+  await page.locator('.list-card .ant-list-item', {hasText: 'Aling Nena'}).click();
+  await page.locator('.ant-drawer-open .ant-form-item', {hasText: 'Payment received'}).locator('input').fill('10');
+  await page.locator('.ant-drawer-open').getByRole('button', {name: 'Record payment'}).click();
+  await page.keyboard.press('Escape');
+  expect((await request.delete(EMU + `stores/${sid}/customers/${cid}`, {headers: {Authorization: 'Bearer owner'}})).ok()).toBe(true);
+  await context.setOffline(false);
+  await expect(page.locator('.ant-message')).toContainText('Aling Nena was deleted, so this payment of ₱10 wasn’t recorded', {timeout: 30_000});
+});
+
+test('a phone clock over an hour off shows a warning, which goes once it is right', async ({page}) => {
+  await newStore(page);
+  await expect(page.locator('.clock-wrong')).toHaveCount(0);
+  await page.evaluate(() => { const now = Date.now; window.__realNow = now; Date.now = () => now() + 3 * 3600e3; window.dispatchEvent(new Event('online')); });
+  await expect(page.locator('.clock-wrong')).toContainText('This phone’s date or time is wrong');
+  await page.evaluate(() => { Date.now = window.__realNow; window.dispatchEvent(new Event('online')); });
+  await expect(page.locator('.clock-wrong')).toHaveCount(0);
+});

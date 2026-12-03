@@ -1022,6 +1022,16 @@ const inc = n => firebase.firestore.FieldValue.increment(n);
 // Writes are not awaited: Firestore applies them locally at once and queues them offline.
 // Every refused write is counted in `lost`, shown if this phone is removed from the store.
 const fail = e => { lost++; if (e && e.code === 'permission-denied') notify('Not allowed'); else { console.error(e); notify('Couldn’t save. Try again.'); } };
+// A customer write refused because the customer was deleted on another phone before this one synced:
+// say what wasn't recorded instead of a vague "Couldn't save". `what` is e.g. "this payment of ₱50".
+const custFail = (custId, what) => {
+  const name = (S.custs[custId] || {}).name || 'The customer';
+  return async e => {
+    let gone = false; try { gone = !(await ref('customers/' + custId).get({source: 'server'})).exists; } catch (x) {}
+    if (!gone) return fail(e);
+    lost++; notify(`${name} was deleted, so ${what} wasn’t recorded`);
+  };
+};
 // Deleted docs leave the snapshots, so a queued delete is counted here until the server confirms it.
 const unacked = new Set();
 const track = (paths, p) => {
@@ -1069,13 +1079,7 @@ const A = {
       const b = fs.batch();
       b.set(ref('entries/' + id), {cust: custId, t: sale.t, type: 'utang', amt: sale.total, note: summary(L).slice(0, 200), sale: id, by: me.uid});
       b.update(ref('customers/' + custId), {bal: inc(sale.total), lastEntry: id});
-      // Customer deleted on another phone before this synced: the sale stays, the utang can't be recorded. Say so.
-      const cname = (S.custs[custId] || {}).name || 'The customer';
-      b.commit().catch(async e => {
-        let gone = false; try { gone = !(await ref('customers/' + custId).get({source: 'server'})).exists; } catch (x) {}
-        if (!gone) return fail(e);
-        lost++; notify(`${cname} was deleted, so this utang of ${peso(sale.total)} wasn’t recorded`);
-      });
+      b.commit().catch(custFail(custId, 'this utang of ' + peso(sale.total))); // the sale itself stays
     }
     S.cart = {}; S.disc = 0; emit();
     return {id, ...sale};
@@ -1127,7 +1131,7 @@ const A = {
     const upd = {bal: inc(d), lastEntry: e.id};
     if (type === 'bayad' && c && c.due && custBal(c) + d <= 0) upd.due = null;
     b.update(ref('customers/' + id), upd);
-    b.commit().catch(fail);
+    b.commit().catch(custFail(id, (type === 'bayad' ? 'this payment of ' : 'this utang of ') + peso(amt)));
   },
   setDue(id, due){ ref('customers/' + id).update({due: due || null}).catch(fail); },
   reminded(id){ ref('customers/' + id).update({reminded: Date.now()}).catch(fail); },
@@ -1472,7 +1476,20 @@ auth.onAuthStateChanged(async u => {
   } catch (e) { console.error(e); notify('Couldn’t reach your store. Check the internet and reopen the app.'); }
   S.mode = 'nostore'; emit();
 });
-window.addEventListener('online', () => { S.online = true; emit(); });
+// Sales are stamped with this phone's clock: flag it when it is over an hour off the server's (HTTP Date header).
+// shortcut: the iPhone app loads local files (no Date header), so it has no check; add a server time source if needed.
+let clockWrong = false;
+async function checkClock(){
+  if (!navigator.onLine || location.protocol === 'capacitor:') return;
+  try {
+    const t0 = Date.now(), r = await fetch(location.pathname, {method: 'HEAD', cache: 'no-store'}), t1 = Date.now();
+    const server = Date.parse(r.headers.get('Date'));
+    if (server){ clockWrong = Math.abs((t0 + t1) / 2 - server) > 3600e3; emit(); }
+  } catch (e) {}
+}
+checkClock();
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkClock(); }); // after fixing the clock in settings
+window.addEventListener('online', () => { S.online = true; emit(); checkClock(); });
 window.addEventListener('offline', () => { S.online = false; emit(); });
 setInterval(() => { if (S.mode === 'store') emit(); }, 60000);
 
@@ -2034,6 +2051,8 @@ function OwnerApp(){
   </button>`;
   const body = html`<main class="wrap">
       ${S.banner ? html`<${Alert} style=${{marginBottom: 12}} type="info" showIcon message=${S.banner} />` : null}
+      ${clockWrong ? html`<${Alert} className="clock-wrong" style=${{marginBottom: 12}} type="error" showIcon message="This phone’s date or time is wrong"
+        description="Fix it in the phone’s settings. Until then, sales are saved under the wrong day." />` : null}
       ${backupDue() && !backupLater ? html`<${Alert} className="backup-due" style=${{marginBottom: 12}} type="warning" showIcon closable onClose=${() => setBackupLater(true)}
         message="Save a backup of your store" description="It’s been a week. If records are deleted by mistake, the backup file is the only way to get them back."
         action=${html`<${Button} size="small" onClick=${() => saveBackupFile(msg, open)}>Save backup file<//>`} />` : null}
@@ -2219,7 +2238,8 @@ const TL = {
   'Couldn’t reach the server, so nothing was deleted. Try again when you’re online.': 'Hindi maabot ang server, kaya walang nabura. Subukan ulit kapag may internet.',
   'Your sign-in is removed. This can’t be undone.': 'Mabubura ang sign-in mo. Hindi na ito maibabalik.',
   'Couldn’t delete your account. Try again.': 'Hindi nabura ang account mo. Subukan ulit.',
-  'They don’t owe anything': 'Wala silang utang', 'Some records couldn’t be restored. Reset the store, then restore again.': 'May mga record na hindi na-restore. I-reset ang tindahan, tapos mag-restore ulit.',
+  'They don’t owe anything': 'Wala silang utang', 'This phone’s date or time is wrong': 'Mali ang petsa o oras ng phone na ito',
+  'Fix it in the phone’s settings. Until then, sales are saved under the wrong day.': 'Ayusin ito sa settings ng phone. Hangga’t hindi naaayos, mali ang araw ng mga benta.', 'Some records couldn’t be restored. Reset the store, then restore again.': 'May mga record na hindi na-restore. I-reset ang tindahan, tapos mag-restore ulit.',
   'Save a backup of your store': 'Mag-save ng backup ng tindahan mo', 'Backup saved to Downloads': 'Na-save ang backup sa Downloads',
   'It’s been a week. If records are deleted by mistake, the backup file is the only way to get them back.': 'Isang linggo na. Kapag may nabura nang hindi sinasadya, ang backup file lang ang paraan para maibalik ito.',
   'Save a backup file first. All products, customers, utang and sales are removed. This can’t be undone.': 'Mag-save muna ng backup. Mabubura ang lahat ng produkto, suki, utang at benta. Hindi na ito maibabalik.', 'Delete everything?': 'Burahin lahat?', 'Delete everything': 'Burahin lahat', 'A sale can have at most 100 different items': 'Hanggang 100 iba’t ibang item lang ang isang benta',
@@ -2233,7 +2253,7 @@ const TL_RULES = [
   [/^Offline, (\d+) sales? waiting$/, 'Offline, $1 benta ang naghihintay'], [/^Syncing (\d+) sales?…$/, 'Nagsi-sync ng $1 benta…'], [/^(\d+) sales?$/, '$1 benta'], [/^Logged in as (.+)\.$/, 'Naka-login bilang $1.'],
 [/^Check (.+) for the sign-in link\.$/, 'Tingnan ang $1 para sa sign-in link.'],
   [/^(.+) was deleted, so this utang of (.+) wasn’t recorded$/, 'Nabura na si $1, kaya hindi na-record ang $2 na utang'],
-  [/^You were removed from (.+)\. (\d+) changes were not saved\.$/, 'Inalis ka na sa $1. $2 pagbabago ang hindi na-save.'], [/^(.+) each$/, '$1 kada piraso'], [/^(.+) for (\d+) pcs$/, '$1 para sa $2 piraso'], [/^Sold by (.+)$/, 'Ibinenta ni $1'],
+  [/^(.+) was deleted, so this payment of (.+) wasn’t recorded$/, 'Nabura na si $1, kaya hindi na-record ang $2 na bayad'],  [/^You were removed from (.+)\. (\d+) changes were not saved\.$/, 'Inalis ka na sa $1. $2 pagbabago ang hindi na-save.'], [/^(.+) each$/, '$1 kada piraso'], [/^(.+) for (\d+) pcs$/, '$1 para sa $2 piraso'], [/^Sold by (.+)$/, 'Ibinenta ni $1'],
   [/^We sent a sign-in link to (.+)\. Open it, then tap Delete my account again\.$/, 'Nagpadala kami ng sign-in link sa $1. Buksan ito, tapos pindutin ulit ang Burahin ang account ko.']
 ];
 let LANG = (() => { try { return localStorage.getItem('tindahan-lang') || 'tl'; } catch (e) { return 'tl'; } })();
