@@ -932,7 +932,7 @@ const parseBackup3 = o => {
 // s = text up to 200 or null, n = number or null, b = true/false, l = list of up to 100; ! = required.
 const BACKUP_FIELDS = {
   products: ['Product', {name: 's!', price: 'n', cost: 'n', stock: 'n!', low: 'n', packName: 's', packSize: 'n', packPrice: 'n'}],
-  customers: ['Customer', {name: 's!', phone: 's', due: 's', reminded: 'n', bal: 'n', lastEntry: 's'}],
+  customers: ['Customer', {name: 's!', phone: 's', due: 's', reminded: 'n', bal: 'n', lastEntry: 's', vEntry: 's'}],
   entries: ['Utang entry', {cust: 's!', t: 'n', type: 's!', amt: 'n!', note: 's', via: 's', sale: 's', by: 's'}],
   sales: ['Sale', {t: 'n', date: 's', items: 'l', sub: 'n', disc: 'n', total: 'n', pay: 's', cust: 's', paid: 'n', change: 'n', ref: 's', by: 's', voided: 'b', vt: 'n'}]
 };
@@ -1010,7 +1010,7 @@ async function nativeCredential(pid){
 
 /* ================= Store ================= */
 const S = {
-  mode: 'loading', role: null, storeName: 'Tindahan', members: {},
+  mode: 'loading', role: null, perms: {}, storeName: 'Tindahan', members: {},
   products: {}, days: {}, custs: {}, cart: {}, disc: 0,
   banner: '', pending: 0, online: navigator.onLine
 };
@@ -1064,8 +1064,9 @@ const track = (paths, p) => {
   return p.then(done, e => { done(); throw e; });
 };
 const del = r => track([r.path], r.delete());
-// Every gated feature is owner only; helpers sell, count stock and record utang.
-const canSee = feature => isOwner();
+// Helpers sell, count stock and record utang; the owner can switch on Products and Void per helper.
+// delete and manage stay owner only.
+const canSee = feature => isOwner() || !!({productEdit: S.perms.products, cost: S.perms.products, void: S.perms.void})[feature];
 const STORE_COLS = ['products', 'sales', 'customers', 'entries'];
 // Batched writes, 500 ops per batch. An op is [docRef, data], or [docRef, null] to delete.
 const commitOps = ops => Promise.all(chunk(ops).map(part => { const b = fs.batch(); part.forEach(([r, d]) => d ? b.set(r, d) : b.delete(r)); return b.commit(); }));
@@ -1128,7 +1129,8 @@ const A = {
       if (es.length){
         const ids = es.map(d => d.id);
         es.forEach(d => b.delete(d.ref));
-        b.update(ref('customers/' + s.cust), {bal: inc(-r2(sum(es, d => d.data().amt))), ...(ids.includes(c.lastEntry) ? {lastEntry: null} : {})});
+        // vEntry: lets the rules tie a helper's balance decrease to this void.
+        b.update(ref('customers/' + s.cust), {bal: inc(-r2(sum(es, d => d.data().amt))), vEntry: ids[0], ...(ids.includes(c.lastEntry) ? {lastEntry: null} : {})});
         dropEntries(ids);
       }
       b.commit().catch(fail);
@@ -1429,7 +1431,7 @@ function openStore(s){
     else { console.error(e); setBanner('Couldn’t load some records. Reopen the page to try again.'); }
   }));
   // Own member doc: its pending state is already counted by the members listener.
-  on(ref('members/' + me.uid), null, d => { if (d.exists){ S.role = d.data().role; migrateBalances(); } else if (!d.metadata.fromCache) removed(); });
+  on(ref('members/' + me.uid), null, d => { if (d.exists){ S.role = d.data().role; S.perms = d.data().perms || {}; migrateBalances(); } else if (!d.metadata.fromCache) removed(); });
   on(fs.doc('stores/' + sid), 'store', d => { if (d.exists){ S.storeName = d.data().name || 'Tindahan'; if (!d.metadata.fromCache){ storeV = d.data().v || 0; migrateBalances(); } } });
   on(col('members'), 'members', q => { S.members = byId(q); });
   on(col('products'), 'products', q => { S.products = byId(q); });
@@ -1489,7 +1491,7 @@ async function logout(){
   location.reload();
 }
 auth.onAuthStateChanged(async u => {
-  stopListeners(); sid = null; S.role = null;
+  stopListeners(); sid = null; S.role = null; S.perms = {};
   if (!u){ me = null; S.mode = 'signin'; emit(); return; }
   me = {uid: u.uid, name: u.displayName || u.email || null, email: u.email || null};
   S.mode = 'loading'; emit();
@@ -1558,7 +1560,7 @@ function SellView({open}){
   if (!ps.length) return html`<${Card}><${Empty} description=${canSee('productEdit') ? 'No products yet. Add what you sell, or load a sample store to try things out.' : 'No products yet. Ask the store owner to add them.'}>
     ${canSee('productEdit') ? html`<div style=${{display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap'}}>
       <${Button} type="primary" onClick=${() => { location.hash = 'stock'; open({kind: 'product'}); }}>Add product<//>
-      <${Button} onClick=${() => { loadSample(); notify('Sample store loaded'); }}>Load sample store<//>
+      ${canSee('manage') ? html`<${Button} onClick=${() => { loadSample(); notify('Sample store loaded'); }}>Load sample store<//>` : null}
     </div>` : null}<//><//>`;
   const f = ps.filter(p => !q.trim() || p.name.toLowerCase().includes(q.trim().toLowerCase()));
   const packBtn = (p, pk) => hasPack(p) ? html`<${Button} size="small" className="packbtn" onClick=${e => { e.stopPropagation(); A.add(p.id, 'pack'); }}>
