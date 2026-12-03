@@ -1055,6 +1055,8 @@ const A = {
   clearCart(){ S.cart = {}; S.disc = 0; emit(); },
   checkout(type, custId, paid, refNo){
     const L = cartLines(); if (!L.length) return null;
+    // The rules refuse a sale of over 100 lines, but its stock writes would still go through.
+    if (L.length > 100){ notify('A sale can have at most 100 different items'); return null; }
     const {id, ...sale} = saleFrom(L, {pay: type, cust: custId, paid, ref: refNo, disc: S.disc, uid: me.uid, t: Date.now()});
     // Separate writes, not a batch: a product deleted meanwhile must not cost the sale.
     col('sales').doc(id).set(sale).catch(fail);
@@ -1064,7 +1066,13 @@ const A = {
       const b = fs.batch();
       b.set(ref('entries/' + id), {cust: custId, t: sale.t, type: 'utang', amt: sale.total, note: summary(L).slice(0, 200), sale: id, by: me.uid});
       b.update(ref('customers/' + custId), {bal: inc(sale.total), lastEntry: id});
-      b.commit().catch(fail);
+      // Customer deleted on another phone before this synced: the sale stays, the utang can't be recorded. Say so.
+      const cname = (S.custs[custId] || {}).name || 'The customer';
+      b.commit().catch(async e => {
+        let gone = false; try { gone = !(await ref('customers/' + custId).get({source: 'server'})).exists; } catch (x) {}
+        if (!gone) return fail(e);
+        lost++; notify(`${cname} was deleted, so this utang of ${peso(sale.total)} wasn’t recorded`);
+      });
     }
     S.cart = {}; S.disc = 0; emit();
     return {id, ...sale};
@@ -1812,7 +1820,9 @@ function CustSheet({id, open, close, msg}){
   const es = [...(hist || [])].sort((x, y) => y.t - x.t);
   const record = () => {
     if (!(pay > 0)) return msg('Enter an amount');
-    const a = b > 0 ? Math.min(pay, b) : pay;
+    // A payment with nothing owed would make a hidden credit (balances below 0 show as ₱0).
+    if (!(b > 0)) return msg('They don’t owe anything');
+    const a = Math.min(pay, b);
     A.addEntry(id, 'bayad', a, '', via); setPay(null); msg((via === 'gcash' ? 'GCash payment saved, ' : 'Payment saved, ') + peso(a));
   };
   const addUtang = () => { if (!(amt > 0)) return msg('Enter an amount'); A.addEntry(id, 'utang', amt, note.trim()); msg('Added ' + peso(amt) + ' utang'); setAddOpen(false); setAmt(null); setNote(''); };
@@ -2181,7 +2191,8 @@ const TL = {
   'Couldn’t reach the server, so nothing was deleted. Try again when you’re online.': 'Hindi maabot ang server, kaya walang nabura. Subukan ulit kapag may internet.',
   'Your sign-in is removed. This can’t be undone.': 'Mabubura ang sign-in mo. Hindi na ito maibabalik.',
   'Couldn’t delete your account. Try again.': 'Hindi nabura ang account mo. Subukan ulit.',
-  'Every change is saved on this phone first, so you can keep selling without internet. Changes upload when you’re back online.': 'Bawat pagbabago ay naka-save muna sa phone na ito, kaya pwedeng magbenta kahit walang internet. Maa-upload ito pagbalik ng internet.'
+  'They don’t owe anything': 'Wala silang utang', 'A sale can have at most 100 different items': 'Hanggang 100 iba’t ibang item lang ang isang benta',
+  'Every change is saved on this phone first,so you can keep selling without internet. Changes upload when you’re back online.': 'Bawat pagbabago ay naka-save muna sa phone na ito, kaya pwedeng magbenta kahit walang internet. Maa-upload ito pagbalik ng internet.'
 };
 const TL_RULES = [
   [/^(\d+) left$/, '$1 na lang'], [/^(\d+) sold$/, '$1 ang nabenta'], [/^Owes (.+)$/, 'May utang na $1'], [/^Total (₱.+)$/, 'Kabuuan $1'],
@@ -2190,6 +2201,7 @@ const TL_RULES = [
   [/^This backup has (\d+) problems?, so nothing was restored\. First: (.+)$/, 'May $1 problema ang backup, kaya walang na-restore. Una: $2'],
   [/^Offline, (\d+) sales? waiting$/, 'Offline, $1 benta ang naghihintay'], [/^Syncing (\d+) sales?…$/, 'Nagsi-sync ng $1 benta…'], [/^(\d+) sales?$/, '$1 benta'], [/^Logged in as (.+)\.$/, 'Naka-login bilang $1.'],
 [/^Check (.+) for the sign-in link\.$/, 'Tingnan ang $1 para sa sign-in link.'],
+  [/^(.+) was deleted, so this utang of (.+) wasn’t recorded$/, 'Nabura na si $1, kaya hindi na-record ang $2 na utang'],
   [/^You were removed from (.+)\. (\d+) changes were not saved\.$/, 'Inalis ka na sa $1. $2 pagbabago ang hindi na-save.'], [/^(.+) each$/, '$1 kada piraso'], [/^(.+) for (\d+) pcs$/, '$1 para sa $2 piraso'], [/^Sold by (.+)$/, 'Ibinenta ni $1'],
   [/^We sent a sign-in link to (.+)\. Open it, then tap Delete my account again\.$/, 'Nagpadala kami ng sign-in link sa $1. Buksan ito, tapos pindutin ulit ang Burahin ang account ko.']
 ];

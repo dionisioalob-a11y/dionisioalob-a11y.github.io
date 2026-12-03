@@ -378,3 +378,52 @@ test('a helper write before the owner migrates still ends with the right balance
   await page.evaluate(() => { location.hash = 'utang'; });
   await expect.poll(() => peso(page.locator('.list-card .ant-list-item', {hasText: 'Lola Old'}).locator('.amt')), {timeout: 20_000}).toBe(520);
 });
+
+const adminGet = (request, path) => request.get(EMU + path, {headers: {Authorization: 'Bearer owner'}});
+
+test('owner deletes their account: helpers, records, store and user doc are gone', async ({page, browser, request}) => {
+  await newStore(page);
+  const {sid, uid} = await page.evaluate(async () => { const uid = firebase.auth().currentUser.uid; return {uid, sid: (await firebase.firestore().doc('users/' + uid).get()).data().store}; });
+  expect((await adminSet(request, 'invites/DXACCT22', {store: sid, expires: Date.now() + 3600e3, by: uid, used: null})).ok()).toBe(true);
+  const ctx = await browser.newContext({serviceWorkers: 'block', viewport: PHONE});
+  const h = await ctx.newPage();
+  await h.addInitScript(() => { try { localStorage.setItem('tindahan-lang', 'en'); } catch (e) {} });
+  await h.goto('/');
+  await h.waitForFunction(() => window.firebase && firebase.auth);
+  const hid = await h.evaluate(async e => (await firebase.auth().createUserWithEmailAndPassword(e, 'secret123')).user.uid, `helper-${Date.now()}@test.dev`);
+  await h.getByRole('button', {name: 'Join a store'}).click();
+  await h.getByRole('textbox').first().fill('DXACCT22');
+  await h.getByRole('button', {name: 'Join store'}).click();
+  await expect(h.locator('.tile').first()).toBeVisible();
+  await ctx.close();
+
+  await expect(page.locator('.pillbtn')).toHaveText('Saved', {timeout: 20_000});
+  await page.locator('.pillbtn').click();
+  await page.locator('.ant-drawer-open').getByRole('button', {name: 'Delete my account'}).click();
+  await page.locator('.ant-popover').getByRole('button', {name: 'Delete my account'}).click();
+  await expect(page.getByRole('button', {name: 'Sign in with Google'})).toBeVisible({timeout: 30_000});
+  for (const path of [`stores/${sid}`, `stores/${sid}/members/${uid}`, `stores/${sid}/members/${hid}`, `users/${uid}`])
+    expect((await adminGet(request, path)).status(), path).toBe(404);
+  for (const n of ['products', 'sales', 'customers', 'entries'])
+    expect((await (await adminGet(request, `stores/${sid}/${n}`)).json()).documents, n).toBeUndefined();
+});
+
+test('utang to a customer deleted on another phone says it wasn’t recorded', async ({page, context, request}) => {
+  await newStore(page);
+  await expect(page.locator('.pillbtn')).toHaveText('Saved', {timeout: 20_000});
+  const {sid, cid} = await page.evaluate(async () => {
+    const db = firebase.firestore(), sid = (await db.doc('users/' + firebase.auth().currentUser.uid).get()).data().store;
+    return {sid, cid: (await db.collection(`stores/${sid}/customers`).where('name', '==', 'Mang Jun').get()).docs[0].id};
+  });
+  await context.setOffline(true);
+  await page.locator('.tile', {hasText: 'Rice'}).first().click();
+  await page.locator('.cartbtn').click();
+  await page.locator('.ant-drawer-open .ant-segmented-item', {hasText: 'Utang'}).click();
+  await page.getByRole('button', {name: 'Choose customer'}).click();
+  await page.locator('.ant-drawer-open .ant-list-item', {hasText: 'Mang Jun'}).click();
+  await closePanel(page);
+  // Another phone (the owner's) deleted Mang Jun while this one was offline.
+  expect((await request.delete(EMU + `stores/${sid}/customers/${cid}`, {headers: {Authorization: 'Bearer owner'}})).ok()).toBe(true);
+  await context.setOffline(false);
+  await expect(page.locator('.ant-message')).toContainText('Mang Jun was deleted, so this utang of ₱58 wasn’t recorded', {timeout: 30_000});
+});
