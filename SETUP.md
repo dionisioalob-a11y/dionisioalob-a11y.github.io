@@ -34,17 +34,33 @@ Done once for the whole app, not per store.
 
 ## Deploy (Firebase Hosting)
 
-The app is served from **https://tindahan-ph-app.web.app**. To publish a change:
+The app is served from **https://tindahan-ph-app.web.app**. To publish a change, push to `main`. CI runs the model,
+rules and browser tests, and only if they pass deploys hosting + `firestore.rules` (job `firebase`). Its `deploy` job
+publishes the redirect from the old address (`dionisioalob-a11y.github.io`, files in `redirect/`), whose service worker
+clears the old cached app.
 
-```
-npm test && npm run test:rules && npm run test:e2e   # or wait for CI to pass on the push
-npm run deploy                                      # builds _site/ and deploys hosting + firestore.rules
-```
+`npm run deploy` still deploys from your own computer (no tests run first; prefer the push).
 
 `scripts/build-site.mjs` copies only the app files (`index.html`, `sw.js`, `manifest.json`, `privacy.html`, icons,
 `.well-known/assetlinks.json`). When adding a file the app needs, add it there **and** to `FILES` in `sw.js`.
-Pushing to `main` still runs CI (model, rules and browser tests); its Pages job only publishes the redirect from the old
-address (`dionisioalob-a11y.github.io`, files in `redirect/`), whose service worker clears the old cached app.
+
+### CI deploy key (once)
+
+The `firebase` job signs in with a service account key stored in the GitHub secret `FIREBASE_SERVICE_ACCOUNT`.
+
+1. Google Cloud console (project `tindahan-ph-app`) > IAM & Admin > Service accounts > Create: name `github-deploy`.
+   Roles: **Firebase Hosting Admin**, **Firebase Rules Admin**, **API Keys Viewer**, **Service Usage Consumer**.
+   If a deploy later fails with a permission error, add the role the error names.
+2. Open the account > Keys > Add key > JSON. A file downloads.
+3. Store it and delete the file:
+
+   ```
+   gh secret set FIREBASE_SERVICE_ACCOUNT < path/to/key.json
+   rm path/to/key.json
+   ```
+
+Until the secret is set, the `firebase` job fails with "Secret FIREBASE_SERVICE_ACCOUNT is missing"; the tests and the
+redirect still run. To revoke CI deploys, delete the key in the console.
 
 ## Run locally against the emulators
 

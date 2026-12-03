@@ -1,5 +1,6 @@
-# Test on every push to main; then publish the redirect from the old GitHub address to the new one.
-name: Deploy app to Pages
+# Test on every push to main; then deploy the app to Firebase Hosting and publish the redirect
+# from the old GitHub address to the new one.
+name: Test and deploy
 
 on:
   push:
@@ -45,6 +46,36 @@ jobs:
           name: playwright-report
           path: test-results/
           if-no-files-found: ignore
+
+  # The app itself: Firebase Hosting and firestore.rules, only after the tests pass (same as npm run deploy).
+  firebase:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: firebase-deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Service account key (secret FIREBASE_SERVICE_ACCOUNT, see SETUP.md)
+        env:
+          SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          if [ -z "$SA" ]; then echo "::error::Secret FIREBASE_SERVICE_ACCOUNT is missing. See SETUP.md > Deploy."; exit 1; fi
+          printf '%s' "$SA" > "$RUNNER_TEMP/sa.json"
+      - name: Build and deploy
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/sa.json
+        run: |
+          node scripts/build-site.mjs
+          npx firebase deploy --only hosting,firestore:rules --project tindahan-ph-app --non-interactive
+      - if: always()
+        run: rm -f "$RUNNER_TEMP/sa.json"
 
   deploy:
     needs: test
