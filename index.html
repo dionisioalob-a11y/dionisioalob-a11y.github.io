@@ -1648,8 +1648,8 @@ function StockView({open}){
   return html`<div>
     <div class="sec-head"><h2>Stock</h2>${canSee('productEdit') ? html`<${Button} type="primary" icon=${html`<${PlusOutlined} />`} onClick=${() => open({kind: 'product'})}>Add product<//>` : null}</div>
     ${ps.length ? html`<${Card} styles=${{body: {padding: '0 12px'}}}><${List} dataSource=${ps} renderItem=${p => html`<${List.Item} key=${p.id} actions=${[
-        html`<${Button} key="m" shape="circle" icon=${html`<${MinusOutlined} />`} aria-label=${'Less ' + p.name} onClick=${() => A.adj(p.id, -1)} />`,
-        html`<${Button} key="p" shape="circle" icon=${html`<${PlusOutlined} />`} aria-label=${'More ' + p.name} onClick=${() => A.adj(p.id, 1)} />`,
+        html`<${Popconfirm} key="m" title=${'Remove 1 from ' + p.name + '?'} okText="Remove" cancelText="Cancel" onConfirm=${() => A.adj(p.id, -1)}><${Button} shape="circle" icon=${html`<${MinusOutlined} />`} aria-label=${'Less ' + p.name} /><//>`,
+        html`<${Popconfirm} key="p" title=${'Add 1 to ' + p.name + '?'} okText="Add" cancelText="Cancel" onConfirm=${() => A.adj(p.id, 1)}><${Button} shape="circle" icon=${html`<${PlusOutlined} />`} aria-label=${'More ' + p.name} /><//>`,
         canSee('productEdit') && html`<${Button} key="e" icon=${html`<${EditOutlined} />`} onClick=${() => open({kind: 'product', id: p.id})}>Edit<//>`].filter(Boolean)}>
         <${List.Item.Meta} title=${U(p.name)} description=${html`<span>${peso(p.price)}${hasPack(p) ? html`<span>, ${packName(p)} of ${Math.round(p.packSize)}: ${peso(p.packPrice)}</span>` : null}, <span style=${isLow(p) ? {color: 'var(--red)', fontWeight: 600} : null}>${(+p.stock || 0) < 0 ? stockLabel(+p.stock) : html`${+p.stock || 0} in stock`}</span></span>`} />
       <//>`} /><//>` : html`<${Card}><${Empty} description="Add your first product to start selling." /><//>`}
@@ -1850,7 +1850,7 @@ function ProductSheet({id, close, msg}){
         </div>` : null}
       <//>
     <//>
-    <div class="btnrow"><${Button} type="primary" size="large" onClick=${save}>Save product<//><${Button} size="large" onClick=${close}>Cancel<//></div>
+    <div class="btnrow"><${Popconfirm} title=${old ? 'Save changes?' : 'Add this product?'} okText="Save" cancelText="Cancel" onConfirm=${save}><${Button} type="primary" size="large">Save product<//><//><${Button} size="large" onClick=${close}>Cancel<//></div>
     ${old && canSee('productEdit') ? html`<${Popconfirm} title=${'Delete ' + old.name + '?'} description="Past sales stay in your records." okText="Delete" cancelText="Keep" okButtonProps=${{danger: true}} onConfirm=${() => { A.delProduct(id); close(); }}>
       <${Button} danger type="link" style=${{marginTop: 10, paddingInline: 0}}>Delete product<//><//>` : null}
   </div>`;
@@ -2234,7 +2234,7 @@ const TL = {
   'Restore from a backup file': 'I-restore mula sa backup', 'Account': 'Account', 'Log out': 'Mag-logout', 'Demo': 'Demo', 'Load sample store': 'Mag-load ng sample na tindahan',
   'Reset store': 'I-reset ang tindahan', 'Language': 'Wika',
   'Sales, stock and utang for your sari-sari store': 'Benta, stock at utang ng iyong sari-sari store',
-  'Add': 'Idagdag', 'Remove': 'Alisin', 'Delete': 'Burahin', 'Keep': 'Huwag', 'Sale voided': 'Na-void ang benta', 'Product saved': 'Na-save ang produkto',
+  'Add': 'Idagdag', 'Remove': 'Alisin', 'Delete': 'Burahin', 'Keep': 'Huwag', 'Sale voided': 'Na-void ang benta', 'Product saved': 'Na-save ang produkto', 'Add this product?': 'Idagdag ang produktong ito?', 'Save changes?': 'I-save ang mga pagbabago?',
   'Sample store loaded': 'Na-load ang sample na tindahan', 'Store reset': 'Na-reset ang tindahan', 'Enter an amount': 'Maglagay ng halaga', 'Phone saved': 'Na-save ang numero',
   'Showing sales from the last 30 days.': 'Benta sa nakaraang 30 araw.', 'Cash': 'Cash',
   'Connect to the internet to sign in the first time.': 'Kumonekta sa internet para makapag-sign in sa unang beses.',
@@ -2271,7 +2271,7 @@ const TL = {
 };
 const TL_RULES = [
   [/^(\d+) left$/, '$1 na lang'], [/^Out of stock \((\d+) oversold\)$/, 'Ubos na (sobra ng $1 ang nabenta)'], [/^(\d+) sold$/, '$1 ang nabenta'], [/^Owes (.+)$/, 'May utang na $1'], [/^Total (₱.+)$/, 'Kabuuan $1'],
-  [/^No more stock for (.+)$/, 'Wala nang stock ng $1'], [/^Delete (.+)\?$/, 'Burahin ang $1?'],
+  [/^No more stock for (.+)$/, 'Wala nang stock ng $1'], [/^Delete (.+)\?$/, 'Burahin ang $1?'], [/^Add 1 to (.+)\?$/, 'Dagdagan ng 1 ang $1?'], [/^Remove 1 from (.+)\?$/, 'Bawasan ng 1 ang $1?'],
   [/^Payment saved, (.+)$/, 'Na-save ang bayad, $1'], [/^GCash payment saved, (.+)$/, 'Na-save ang bayad sa GCash, $1'], [/^Added (.+) utang$/, 'Nadagdag ang $1 na utang'],
   [/^This backup has (\d+) problems?, so nothing was restored\. First: (.+)$/, 'May $1 problema ang backup, kaya walang na-restore. Una: $2'],
   [/^Offline, (\d+) sales? waiting$/, 'Offline, $1 benta ang naghihintay'], [/^Syncing (\d+) sales?…$/, 'Nagsi-sync ng $1 benta…'], [/^(\d+) sales?$/, '$1 benta'], [/^Logged in as (.+)\.$/, 'Naka-login bilang $1.'],

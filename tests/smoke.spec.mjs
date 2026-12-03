@@ -499,3 +499,37 @@ test('an error in the app is reported anonymously, without query strings', async
     return docs.map(d => d.fields.msg.stringValue).find(m => m.includes('smoke boom')) || '';
   }, {timeout: 20_000}).toMatch(/^Error: smoke boom at https:\/\/x\.test\/(\s|$)/);
 });
+
+test('stock +/− and Save product ask first; Cancel changes nothing', async ({page}) => {
+  await newStore(page);
+  await page.evaluate(() => { location.hash = 'stock'; });
+  const row = page.locator('.ant-list-item', {hasText: 'Egg'}).first();
+  const count = async () => +(await row.innerText()).match(/(\d+) in stock/)[1];
+  const stock0 = await count();
+  const pop = text => page.locator('.ant-popover:not(.ant-popover-hidden)', {hasText: text});
+
+  await row.getByRole('button', {name: 'More Egg'}).click();
+  await pop('Add 1 to Egg?').getByRole('button', {name: 'Cancel'}).click();
+  expect(await count()).toBe(stock0);
+
+  await row.getByRole('button', {name: 'More Egg'}).click();
+  await pop('Add 1 to Egg?').getByRole('button', {name: 'Add'}).click();
+  await expect.poll(count).toBe(stock0 + 1);
+
+  await row.getByRole('button', {name: 'Less Egg'}).click();
+  await pop('Remove 1 from Egg?').getByRole('button', {name: 'Remove'}).click();
+  await expect.poll(count).toBe(stock0);
+
+  await page.getByRole('button', {name: 'Add product'}).click();
+  const drawer = page.locator('.ant-drawer-open');
+  await drawer.locator('input').nth(0).fill('Test Soap');
+  await drawer.locator('input').nth(1).fill('25');
+  await drawer.getByRole('button', {name: 'Save product'}).click();
+  await pop('Add this product?').getByRole('button', {name: 'Cancel'}).click();
+  await expect(drawer).toBeVisible();
+  await expect(page.locator('main .ant-list-item', {hasText: 'Test Soap'})).toHaveCount(0);
+
+  await drawer.getByRole('button', {name: 'Save product'}).click();
+  await pop('Add this product?').getByRole('button', {name: 'Save'}).click();
+  await expect(page.locator('main .ant-list-item', {hasText: 'Test Soap'})).toBeVisible();
+});
