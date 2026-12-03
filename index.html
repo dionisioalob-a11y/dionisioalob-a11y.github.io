@@ -1210,6 +1210,23 @@ async function snapshot(){
   const [products, customers, entries, sales] = qs.map(docsOf);
   return backup3({storeName: S.storeName, products, customers, entries, sales});
 }
+// Weekly reminder (owner): no server backups on the free plan, so the file is the only copy if records are deleted.
+// This phone remembers when it last saved a backup of this store; the clock starts when the store is first opened here.
+const BACKUP_EVERY = 7 * 864e5;
+const backupKey = () => 'tindahan-backup-' + sid;
+const lastBackup = () => { try { return +localStorage.getItem(backupKey()) || 0; } catch (e) { return 0; } };
+const setLastBackup = t => { try { localStorage.setItem(backupKey(), String(t)); } catch (e) {} };
+const backupDue = () => isOwner() && !!(Object.keys(S.products).length || Object.keys(S.custs).length) && Date.now() - lastBackup() > BACKUP_EVERY;
+async function saveBackupFile(msg, open){
+  let snap; try { snap = await snapshot(); } catch (e) { return msg(e.user ? e.message : 'Connect to the internet to save a backup'); }
+  const json = JSON.stringify(snap, null, 1), filename = 'tindahan-backup-' + dayKey() + '.json';
+  setLastBackup(Date.now()); emit();
+  try {
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([json], {type: 'application/json'})); a.download = filename;
+    document.body.appendChild(a); a.click(); a.remove(); msg('Backup saved to Downloads'); return;
+  } catch (e) {}
+  open({kind: 'backupText', json});
+}
 // Throws on a file that isn't tindahan-3. Restore only into an empty store: overwriting live records
 // would bring back old stock counts and un-void sales made since the backup.
 async function restoreData(d){
@@ -1361,6 +1378,7 @@ const since30 = () => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(
 function openStore(s){
   stopListeners();
   sid = s; S.mode = 'store'; S.banner = '';
+  if (!lastBackup()) setLastBackup(Date.now()); // backup reminder: the week starts on first open
   try { const c = JSON.parse(localStorage.getItem(cartKey()) || 'null'); if (c && c.cart && typeof c.cart === 'object'){ S.cart = c.cart; S.disc = +c.disc || 0; } } catch (e) {}
   emit();
   const on = (q, key, f) => unsubs.push(q.onSnapshot({includeMetadataChanges: true}, snap => {
@@ -1892,15 +1910,7 @@ function RemindSheet({id, open, msg}){
 
 function SettingsSheet({open, close, msg}){
   const [name, setName] = useState(S.storeName);
-  const saveBackup = async () => {
-    let snap; try { snap = await snapshot(); } catch (e) { return msg(e.user ? e.message : 'Connect to the internet to save a backup'); }
-    const json = JSON.stringify(snap, null, 1), filename = 'tindahan-backup-' + dayKey() + '.json';
-    try {
-      const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([json], {type: 'application/json'})); a.download = filename;
-      document.body.appendChild(a); a.click(); a.remove(); msg('Backup saved to Downloads'); return;
-    } catch (e) {}
-    open({kind: 'backupText', json});
-  };
+  const saveBackup = () => saveBackupFile(msg, open);
   const restore = file => {
     if (!file) return;
     const r = new FileReader();
@@ -1943,7 +1953,7 @@ function SettingsSheet({open, close, msg}){
     <div class="btnrow" style=${{marginTop: 0}}>
       <${Popconfirm} title="Load the sample store?" description="Adds 12 products, 3 customers and a week of sales." okText="Load" cancelText="Cancel" onConfirm=${() => { loadSample(); close(); msg('Sample store loaded'); }}>
         <${Button} size="large">Load sample store<//><//>
-      <${Popconfirm} title="Delete everything?" description="All products, customers, utang and sales are removed. This can’t be undone." okText="Delete everything" cancelText="Keep" okButtonProps=${{danger: true}} onConfirm=${() => resetAll().then(() => { close(); msg('Store reset'); }, e => e.user ? msg(e.message) : fail(e))}>
+      <${Popconfirm} title="Delete everything?" description="Save a backup file first. All products, customers, utang and sales are removed. This can’t be undone." okText="Delete everything" cancelText="Save backup file" okButtonProps=${{danger: true}} onConfirm=${() => resetAll().then(() => { close(); msg('Store reset'); }, e => e.user ? msg(e.message) : fail(e))} onCancel=${saveBackup}>
         <${Button} size="large" danger>Reset store<//><//>
     </div></div>` : null}
     <div style=${{marginTop: 24}}>
@@ -1973,6 +1983,7 @@ function OwnerApp(){
   const wide = useMinWidth(900); // landscape tablets and laptops: docked sale and right-side panels
   const [navOpen, toggleNav] = useNavOpen();
   const [sheet, setSheet] = useState(null);
+  const [backupLater, setBackupLater] = useState(false); // backup reminder closed: hidden until the app reopens
   const open = s => setSheet({...s, key: newId()});
   const close = () => setSheet(null);
   // Escape closes the open panel even when focus stayed outside it (e.g. after a sale opens the receipt).
@@ -2012,6 +2023,9 @@ function OwnerApp(){
   </button>`;
   const body = html`<main class="wrap">
       ${S.banner ? html`<${Alert} style=${{marginBottom: 12}} type="info" showIcon message=${S.banner} />` : null}
+      ${backupDue() && !backupLater ? html`<${Alert} className="backup-due" style=${{marginBottom: 12}} type="warning" showIcon closable onClose=${() => setBackupLater(true)}
+        message="Save a backup of your store" description="It’s been a week. If records are deleted by mistake, the backup file is the only way to get them back."
+        action=${html`<${Button} size="small" onClick=${() => saveBackupFile(msg, open)}>Save backup file<//>`} />` : null}
       ${tab === 'sell' ? html`<div class=${wide ? 'sell-wide' : ''}>
           <${SellView} open=${open} />
           ${wide ? html`<aside class="dock" aria-label="Current sale"><h2>Current sale</h2>
@@ -2191,7 +2205,10 @@ const TL = {
   'Couldn’t reach the server, so nothing was deleted. Try again when you’re online.': 'Hindi maabot ang server, kaya walang nabura. Subukan ulit kapag may internet.',
   'Your sign-in is removed. This can’t be undone.': 'Mabubura ang sign-in mo. Hindi na ito maibabalik.',
   'Couldn’t delete your account. Try again.': 'Hindi nabura ang account mo. Subukan ulit.',
-  'They don’t owe anything': 'Wala silang utang', 'A sale can have at most 100 different items': 'Hanggang 100 iba’t ibang item lang ang isang benta',
+  'They don’t owe anything': 'Wala silang utang',
+  'Save a backup of your store': 'Mag-save ng backup ng tindahan mo', 'Backup saved to Downloads': 'Na-save ang backup sa Downloads',
+  'It’s been a week. If records are deleted by mistake, the backup file is the only way to get them back.': 'Isang linggo na. Kapag may nabura nang hindi sinasadya, ang backup file lang ang paraan para maibalik ito.',
+  'Save a backup file first. All products, customers, utang and sales are removed. This can’t be undone.': 'Mag-save muna ng backup. Mabubura ang lahat ng produkto, suki, utang at benta. Hindi na ito maibabalik.', 'Delete everything?': 'Burahin lahat?', 'Delete everything': 'Burahin lahat', 'A sale can have at most 100 different items': 'Hanggang 100 iba’t ibang item lang ang isang benta',
   'Every change is saved on this phone first,so you can keep selling without internet. Changes upload when you’re back online.': 'Bawat pagbabago ay naka-save muna sa phone na ito, kaya pwedeng magbenta kahit walang internet. Maa-upload ito pagbalik ng internet.'
 };
 const TL_RULES = [

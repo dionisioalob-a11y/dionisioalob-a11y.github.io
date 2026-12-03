@@ -427,3 +427,17 @@ test('utang to a customer deleted on another phone says it wasn’t recorded', a
   await context.setOffline(false);
   await expect(page.locator('.ant-message')).toContainText('Mang Jun was deleted, so this utang of ₱58 wasn’t recorded', {timeout: 30_000});
 });
+
+test('owner is reminded to save a backup after a week; saving one hides it', async ({page}) => {
+  await newStore(page);
+  await expect(page.locator('.backup-due')).toHaveCount(0); // the week starts on first open
+  await page.evaluate(() => { for (const k of Object.keys(localStorage)) if (k.startsWith('tindahan-backup-')) localStorage.setItem(k, String(Date.now() - 8 * 864e5)); });
+  await page.reload();
+  await page.addStyleTag({content: '.firebase-emulator-warning{display:none!important}'});
+  const banner = page.locator('.backup-due');
+  await expect(banner).toContainText('Save a backup of your store');
+  const download = page.waitForEvent('download');
+  await banner.getByRole('button', {name: 'Save backup file'}).click();
+  expect((await download).suggestedFilename()).toMatch(/^tindahan-backup-\d{4}-\d{2}-\d{2}\.json$/);
+  await expect(banner).toHaveCount(0);
+});
