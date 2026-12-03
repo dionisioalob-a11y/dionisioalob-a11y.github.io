@@ -81,6 +81,8 @@ main.wrap{padding-top:14px;padding-bottom:190px} /* main.wrap so .wrap's padding
 .bars div{flex:1;background:var(--bar);border-radius:4px 4px 0 0}
 .muted{color:var(--mute)}
 .note{color:var(--mute);font-size:13px;text-align:center;margin-top:16px}
+/* The reCAPTCHA badge would cover the tab bar: hidden, with Google's required notice on the sign-in screen instead. */
+.grecaptcha-badge{visibility:hidden}
 .rline{display:flex;justify-content:space-between;gap:10px;padding:4px 0}
 .rline.bold{font-weight:800;font-size:18px}
 .dash{border-top:1.5px dashed var(--line);margin:8px 0}
@@ -948,14 +950,14 @@ const chunk = (arr, n = 500) => { const out = []; for (let i = 0; i < arr.length
 /* ================= Firebase ================= */
 // Paste the web app config from the Firebase console here (see SETUP.md).
 const CONFIG = {apiKey: 'AIzaSyB6IYLU9ef4xK7moA4-0lNqQkKEAgIfJZY', authDomain: 'tindahan-ph-app.firebaseapp.com', projectId: 'tindahan-ph-app', appId: '1:981164644333:web:4d4363e9a357d112dc39e4'};
-const SITE_KEY = 'REPLACE_WITH_RECAPTCHA_ENTERPRISE_SITE_KEY'; // App Check, see SETUP.md
+const SITE_KEY = 'REPLACE_WITH_RECAPTCHA_V3_SITE_KEY'; // App Check (reCAPTCHA v3: no billing needed), see SETUP.md
 const APPLE_SIGNIN = false; // turn on once Apple sign-in is set up in Firebase (needs an Apple Developer account, see SETUP.md)
 const LOCAL = location.hostname === 'localhost' && location.protocol !== 'capacitor:';
 firebase.initializeApp(LOCAL ? {...CONFIG, projectId: 'demo-tindahan'} : CONFIG);
 // iPhone app (Capacitor): sign-in and App Check go through native plugins.
 const NATIVE = !!window.Capacitor?.isNativePlatform();
 // Off on the emulator, in the Capacitor app (native App Attest) and until SETUP.md is done.
-if (!LOCAL && location.protocol !== 'capacitor:' && !SITE_KEY.startsWith('REPLACE')) firebase.appCheck().activate(new firebase.appCheck.ReCaptchaEnterpriseProvider(SITE_KEY), true);
+if (!LOCAL && location.protocol !== 'capacitor:' && !SITE_KEY.startsWith('REPLACE')) firebase.appCheck().activate(new firebase.appCheck.ReCaptchaV3Provider(SITE_KEY), true);
 // iPhone app: App Attest tokens from the native plugin, handed to the JS SDK. Off until SETUP.md is done.
 if (NATIVE && !CONFIG.apiKey.startsWith('REPLACE')){
   const AC = Capacitor.Plugins.FirebaseAppCheck;
@@ -2097,6 +2099,9 @@ function SignInScreen(){
       <${Input} size="large" type="email" inputMode="email" autoComplete="email" placeholder="you@example.com" aria-label="Email" value=${email} onChange=${e => setEmail(e.target.value)} onPressEnter=${sendLink} />
       <${Button} size="large" disabled=${!S.online} onClick=${sendLink}>Send link<//></div>`}
     <div style=${{textAlign: 'center', marginTop: 16}}><a href="privacy.html" style=${{color: 'var(--mute)', fontSize: 13}}>Privacy policy</a></div>
+    ${SITE_KEY.startsWith('REPLACE') ? null : html`<p class="note" translate="no" style=${{fontSize: 11}}>This site is protected by reCAPTCHA and the Google
+      <a href="https://policies.google.com/privacy" target="_blank" rel="noopener">Privacy Policy</a> and
+      <a href="https://policies.google.com/terms" target="_blank" rel="noopener">Terms of Service</a> apply.</p>`}
   <//><//>`;
 }
 function NoStoreScreen(){

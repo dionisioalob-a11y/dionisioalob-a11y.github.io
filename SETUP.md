@@ -83,9 +83,11 @@ laptop layout, Escape, translation, restore). First time: `npx playwright instal
 
 App Check makes Firestore accept calls only from the real app.
 
-1. Firebase console > Build > App Check > Apps. Register the web app with **reCAPTCHA Enterprise**
-   (create the key in Google Cloud > Security > reCAPTCHA, type Website, add the GitHub Pages host).
-   Paste the site key into `SITE_KEY` next to `CONFIG` in `index.html`. Until then App Check stays off.
+1. **Web, reCAPTCHA v3** (free, works on the Spark plan). At https://www.google.com/recaptcha/admin/create
+   create a key: type **Score based (v3)**, domains `tindahan-ph-app.web.app` and `tindahan-ph-app.firebaseapp.com`.
+   Then Firebase console > Build > App Check > Apps > the web app > **reCAPTCHA** (not Enterprise): paste the
+   **secret** key. Paste the **site** key into `SITE_KEY` next to `CONFIG` in `index.html` and deploy.
+   Until then App Check stays off. The badge is hidden by CSS; the sign-in screen shows Google's required notice instead.
 2. Register the Android app with **Play Integrity** and the iOS app with **App Attest**.
 3. Watch the App Check metrics for a few days, then turn on **Enforce** for Cloud Firestore and Authentication.
 4. **Budget alerts.** Google Cloud console > Billing > Budgets & alerts: create a budget for the project
