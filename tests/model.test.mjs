@@ -32,7 +32,7 @@ test('saleFrom totals', () => {
 });
 
 test('stockLabel', () => {
-  assert.equal(M.stockLabel(-1), 'Out of stock');
+  assert.equal(M.stockLabel(-2), 'Out of stock (2 oversold)');
   assert.equal(M.stockLabel(0), 'Out of stock');
   assert.equal(M.stockLabel(3), '3 left');
 });

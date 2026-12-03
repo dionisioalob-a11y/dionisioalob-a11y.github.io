@@ -441,3 +441,25 @@ test('owner is reminded to save a backup after a week; saving one hides it', asy
   expect((await download).suggestedFilename()).toMatch(/^tindahan-backup-\d{4}-\d{2}-\d{2}\.json$/);
   await expect(banner).toHaveCount(0);
 });
+
+test('the 7-day report picks up a sale another phone synced late, once its copy is 15 minutes old', async ({page, request}) => {
+  await newStore(page);
+  const sid = await page.evaluate(async () => (await firebase.firestore().doc('users/' + firebase.auth().currentUser.uid).get()).data().store);
+  await page.evaluate(() => { location.hash = 'report'; });
+  await page.locator('.ant-segmented-item', {hasText: '7 days'}).click();
+  const total = page.locator('.stats .ant-card').first().locator('.snum');
+  // Loaded once the 7 days add up to more than today (the sample store has sales on earlier days).
+  const today = await peso(page.locator('.htotal'));
+  await expect.poll(() => peso(total)).toBeGreaterThan(today);
+  const s0 = await peso(total);
+  // A helper's offline sale from yesterday arrives on the server now.
+  const y = new Date(); y.setDate(y.getDate() - 1); y.setHours(12, 0, 0, 0);
+  expect((await adminSet(request, `stores/${sid}/sales/late1`, {t: y.getTime(), total: 777, sub: 777, disc: 0, pay: 'cash', by: 'x'})).ok()).toBe(true);
+  await page.locator('.ant-segmented-item', {hasText: 'Today'}).click();
+  await page.locator('.ant-segmented-item', {hasText: '7 days'}).click();
+  expect(await peso(total)).toBe(s0); // still the fresh copy
+  await page.evaluate(() => { const now = Date.now; Date.now = () => now() + 16 * 60000; });
+  await page.locator('.ant-segmented-item', {hasText: 'Today'}).click();
+  await page.locator('.ant-segmented-item', {hasText: '7 days'}).click();
+  await expect.poll(() => peso(total)).toBeCloseTo(s0 + 777, 2);
+});

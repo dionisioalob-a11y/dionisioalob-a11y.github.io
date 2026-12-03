@@ -901,7 +901,8 @@ const saleFrom = (lines, {pay, cust, paid, ref, disc, uid, t}) => {
   return {id: newId(), t, date: dayKey(new Date(t)), items: lines, sub, disc: d, total, pay, cust: cust || null,
     paid: paid != null ? r2(paid) : null, change: paid != null ? r2(paid - total) : 0, ref: ref || null, by: uid};
 };
-const stockLabel = stock => stock <= 0 ? 'Out of stock' : `${stock} left`;
+// Below 0: two phones sold the last pieces while offline; the owner should recount.
+const stockLabel = stock => stock < 0 ? `Out of stock (${-stock} oversold)` : stock === 0 ? 'Out of stock' : `${stock} left`;
 const INVITE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const newInviteCode = (rand = crypto.getRandomValues.bind(crypto)) => {
   const lim = 256 - 256 % INVITE_CHARS.length; // rejection sampling: no modulo bias
@@ -1241,7 +1242,9 @@ async function restoreData(d){
   if (anySale || Object.keys(S.products).length || Object.keys(S.custs).length) throw userErr('Reset the store first, then restore.');
   // Balances are recomputed from the backup's entries; the file's bal is not trusted.
   const bals = balancesOf(b.entries);
-  putAll({...b, customers: b.customers.map(c => ({...c, bal: bals[c.id] || 0, lastEntry: null}))}).catch(fail);
+  // Waited for (online, checked above): a refused batch must not end in "Restored".
+  try { await putAll({...b, customers: b.customers.map(c => ({...c, bal: bals[c.id] || 0, lastEntry: null}))}); }
+  catch (e) { console.error(e); throw userErr('Some records couldn’t be restored. Reset the store, then restore again.'); }
   if (b.storeName) A.setStoreName(b.storeName);
   return {p: b.products.length, c: b.customers.length, s: b.sales.length};
 }
@@ -1323,7 +1326,7 @@ const forgetCart = () => { try { const k = cartKey(); if (k) localStorage.remove
 function stopListeners(){
   unsubs.forEach(u => u()); unsubs = []; pend = {}; lost = 0; unacked.clear();
   Object.assign(S, {products: {}, days: {}, custs: {}, members: {}, storeName: 'Tindahan', pending: 0, pendingSales: 0, cart: {}, disc: 0});
-  savedCart = ''; oldSales = {}; liveSales = []; recent = null; recentState = 'idle'; monthCache = {};
+  savedCart = ''; oldSales = {}; liveSales = []; recent = null; recentState = 'idle'; recentAt = 0; recentBusy = false; monthCache = {};
   todayEntries = []; recentEntries = null; monthEntries = {}; migrating = false; custServer = false; storeV = null;
   if (histStop) histStop(); histStop = null;
 }
@@ -1354,12 +1357,18 @@ const dropEntries = ids => {
   for (const k in monthEntries) monthEntries[k] = keep(monthEntries[k]);
 };
 function rebuildDays(){ S.days = daysFromSales(mergeSales(recent, liveSales)); }
+// Fetched again when Sales or Report opens and the copy is over 15 minutes old: sales another phone made offline
+// earlier sync later with their old time, outside today's listener. Old data stays on screen while it refreshes.
+const RECENT_TTL = 15 * 60000;
+let recentAt = 0, recentBusy = false;
 function loadRecent(){
-  if (recent || recentState === 'loading' || !sid) return;
-  recentState = 'loading'; emit();
+  if (!sid || recentBusy || (recent && Date.now() - recentAt < RECENT_TTL)) return;
+  recentBusy = true; const s = sid;
+  if (!recent){ recentState = 'loading'; emit(); }
   Promise.all([col('sales').where('t', '>=', since30()).get(), col('entries').where('t', '>=', since30()).get()])
-    .then(([q, qe]) => { recent = docsOf(q); recentEntries = docsOf(qe); recentState = 'done'; rebuildDays(); emit(); })
-    .catch(e => { console.error(e); recentState = 'error'; emit(); });
+    .then(([q, qe]) => { if (sid !== s) return; recent = docsOf(q); recentEntries = docsOf(qe); recentAt = Date.now(); recentState = 'done'; rebuildDays(); emit(); })
+    .catch(e => { console.error(e); if (sid === s && !recent){ recentState = 'error'; emit(); } })
+    .finally(() => { if (sid === s) recentBusy = false; });
 }
 // Owner, once per store (until stores/{sid}.v is set; server snapshots only): recompute every customer's bal
 // from all entries. Increments, so helper writes made before or during the migration are kept.
@@ -1601,7 +1610,7 @@ function StockView({open}){
         html`<${Button} key="m" shape="circle" icon=${html`<${MinusOutlined} />`} aria-label=${'Less ' + p.name} onClick=${() => A.adj(p.id, -1)} />`,
         html`<${Button} key="p" shape="circle" icon=${html`<${PlusOutlined} />`} aria-label=${'More ' + p.name} onClick=${() => A.adj(p.id, 1)} />`,
         canSee('productEdit') && html`<${Button} key="e" icon=${html`<${EditOutlined} />`} onClick=${() => open({kind: 'product', id: p.id})}>Edit<//>`].filter(Boolean)}>
-        <${List.Item.Meta} title=${U(p.name)} description=${html`<span>${peso(p.price)}${hasPack(p) ? html`<span>, ${packName(p)} of ${Math.round(p.packSize)}: ${peso(p.packPrice)}</span>` : null}, <span style=${isLow(p) ? {color: 'var(--red)', fontWeight: 600} : null}>${+p.stock || 0} in stock</span></span>`} />
+        <${List.Item.Meta} title=${U(p.name)} description=${html`<span>${peso(p.price)}${hasPack(p) ? html`<span>, ${packName(p)} of ${Math.round(p.packSize)}: ${peso(p.packPrice)}</span>` : null}, <span style=${isLow(p) ? {color: 'var(--red)', fontWeight: 600} : null}>${(+p.stock || 0) < 0 ? stockLabel(+p.stock) : html`${+p.stock || 0} in stock`}</span></span>`} />
       <//>`} /><//>` : html`<${Card}><${Empty} description="Add your first product to start selling." /><//>`}
   </div>`;
 }
@@ -2210,14 +2219,14 @@ const TL = {
   'Couldn’t reach the server, so nothing was deleted. Try again when you’re online.': 'Hindi maabot ang server, kaya walang nabura. Subukan ulit kapag may internet.',
   'Your sign-in is removed. This can’t be undone.': 'Mabubura ang sign-in mo. Hindi na ito maibabalik.',
   'Couldn’t delete your account. Try again.': 'Hindi nabura ang account mo. Subukan ulit.',
-  'They don’t owe anything': 'Wala silang utang',
+  'They don’t owe anything': 'Wala silang utang', 'Some records couldn’t be restored. Reset the store, then restore again.': 'May mga record na hindi na-restore. I-reset ang tindahan, tapos mag-restore ulit.',
   'Save a backup of your store': 'Mag-save ng backup ng tindahan mo', 'Backup saved to Downloads': 'Na-save ang backup sa Downloads',
   'It’s been a week. If records are deleted by mistake, the backup file is the only way to get them back.': 'Isang linggo na. Kapag may nabura nang hindi sinasadya, ang backup file lang ang paraan para maibalik ito.',
   'Save a backup file first. All products, customers, utang and sales are removed. This can’t be undone.': 'Mag-save muna ng backup. Mabubura ang lahat ng produkto, suki, utang at benta. Hindi na ito maibabalik.', 'Delete everything?': 'Burahin lahat?', 'Delete everything': 'Burahin lahat', 'A sale can have at most 100 different items': 'Hanggang 100 iba’t ibang item lang ang isang benta',
   'Every change is saved on this phone first,so you can keep selling without internet. Changes upload when you’re back online.': 'Bawat pagbabago ay naka-save muna sa phone na ito, kaya pwedeng magbenta kahit walang internet. Maa-upload ito pagbalik ng internet.'
 };
 const TL_RULES = [
-  [/^(\d+) left$/, '$1 na lang'], [/^(\d+) sold$/, '$1 ang nabenta'], [/^Owes (.+)$/, 'May utang na $1'], [/^Total (₱.+)$/, 'Kabuuan $1'],
+  [/^(\d+) left$/, '$1 na lang'], [/^Out of stock \((\d+) oversold\)$/, 'Ubos na (sobra ng $1 ang nabenta)'], [/^(\d+) sold$/, '$1 ang nabenta'], [/^Owes (.+)$/, 'May utang na $1'], [/^Total (₱.+)$/, 'Kabuuan $1'],
   [/^No more stock for (.+)$/, 'Wala nang stock ng $1'], [/^Delete (.+)\?$/, 'Burahin ang $1?'],
   [/^Payment saved, (.+)$/, 'Na-save ang bayad, $1'], [/^GCash payment saved, (.+)$/, 'Na-save ang bayad sa GCash, $1'], [/^Added (.+) utang$/, 'Nadagdag ang $1 na utang'],
   [/^This backup has (\d+) problems?, so nothing was restored\. First: (.+)$/, 'May $1 problema ang backup, kaya walang na-restore. Una: $2'],
