@@ -490,3 +490,12 @@ test('a phone clock over an hour off shows a warning, which goes once it is righ
   await page.evaluate(() => { Date.now = window.__realNow; window.dispatchEvent(new Event('online')); });
   await expect(page.locator('.clock-wrong')).toHaveCount(0);
 });
+
+test('an error in the app is reported anonymously, without query strings', async ({page, request}) => {
+  await newStore(page);
+  await page.evaluate(() => console.error(new Error('smoke boom at https://x.test/?oobCode=SECRET')));
+  await expect.poll(async () => {
+    const docs = (await (await request.get(EMU + 'errors', {headers: {Authorization: 'Bearer owner'}})).json()).documents || [];
+    return docs.map(d => d.fields.msg.stringValue).find(m => m.includes('smoke boom')) || '';
+  }, {timeout: 20_000}).toMatch(/^Error: smoke boom at https:\/\/x\.test\/(\s|$)/);
+});

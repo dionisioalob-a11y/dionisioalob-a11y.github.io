@@ -37,6 +37,14 @@ service cloud.firestore {
       allow delete: if signedIn() && uid() == id && oldGone();
     }
 
+    // Anonymous error reports from the app: create only, read in the Firebase console.
+    match /errors/{id} {
+      allow create: if signedIn() && keysIn(['t', 'msg', 'ua'])
+        && request.resource.data.t is number
+        && request.resource.data.msg is string && request.resource.data.msg.size() <= 1000
+        && request.resource.data.ua is string && request.resource.data.ua.size() <= 200;
+    }
+
     match /invites/{code} {
       allow get: if signedIn();
       allow create: if isOwner(request.resource.data.store)

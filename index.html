@@ -967,6 +967,20 @@ if (NATIVE && !CONFIG.apiKey.startsWith('REPLACE')){
   firebase.appCheck().activate(new firebase.appCheck.CustomProvider({getToken: () => ready.then(() => AC.getToken()).then(r => ({token: r.token, expireTimeMillis: r.expireTimeMillis}))}), true);
 }
 const auth = firebase.auth(), fs = firebase.firestore();
+// Anonymous error reports (message and browser only: no account, store or customer details), read in the
+// Firebase console > Firestore > errors. At most 10 different errors per session, so a failure loop can't flood it.
+const reported = new Set();
+function reportError(e){
+  if (!auth.currentUser || reported.size >= 10) return; // the rules accept signed-in reports only
+  // Query strings dropped: a stack names the page URL, which can hold an email sign-in link's one-time code.
+  const msg = String((e && (e.stack || e.message)) || e).replace(/\?[^\s:)]*/g, '').slice(0, 1000);
+  if (reported.has(msg)) return; reported.add(msg);
+  fs.collection('errors').add({t: Date.now(), msg, ua: navigator.userAgent.slice(0, 200)}).catch(() => {});
+}
+const logError = console.error.bind(console);
+console.error = (...a) => { logError(...a); try { reportError(a.find(x => x instanceof Error) || a[0]); } catch (x) {} };
+window.addEventListener('error', e => reportError(e.error || e.message));
+window.addEventListener('unhandledrejection', e => reportError(e.reason));
 if (LOCAL){ auth.useEmulator('http://localhost:9099'); fs.useEmulator('localhost', 8080); }
 fs.enablePersistence({synchronizeTabs: true}).catch(e => { if (e.code !== 'failed-precondition' && e.code !== 'unimplemented') console.error(e); });
 let sid = null, me = null;

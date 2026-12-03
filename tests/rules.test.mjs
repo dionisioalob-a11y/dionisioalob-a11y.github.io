@@ -256,3 +256,15 @@ test('new store may start with v: 1', () => {
   b.set(doc(d, 'users', 'O2'), { store: 's2' });
   return assertSucceeds(b.commit());
 });
+
+const errDoc = (extra = {}) => ({ t: 1, msg: 'TypeError: x is undefined', ua: 'Chrome', ...extra });
+test('signed-in user creates an error report', () => assertSucceeds(setDoc(doc(db('X'), 'errors', 'e1'), errDoc())));
+test('signed-out error report fails', () => assertFails(setDoc(doc(env.unauthenticatedContext().firestore(), 'errors', 'e1'), errDoc())));
+test('error report with an extra field (e.g. uid) fails', () => assertFails(setDoc(doc(db('X'), 'errors', 'e1'), errDoc({ uid: 'X' }))));
+test('error report over 1000 characters fails', () => assertFails(setDoc(doc(db('X'), 'errors', 'e1'), errDoc({ msg: 'x'.repeat(1001) }))));
+test('nobody reads, changes or deletes error reports', async () => {
+  await env.withSecurityRulesDisabled(ctx => setDoc(doc(ctx.firestore(), 'errors', 'e1'), errDoc()));
+  await assertFails(getDoc(doc(db('O'), 'errors', 'e1')));
+  await assertFails(updateDoc(doc(db('O'), 'errors', 'e1'), { msg: 'y' }));
+  await assertFails(deleteDoc(doc(db('O'), 'errors', 'e1')));
+});
