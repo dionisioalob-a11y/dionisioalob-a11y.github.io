@@ -268,3 +268,101 @@ test('nobody reads, changes or deletes error reports', async () => {
   await assertFails(updateDoc(doc(db('O'), 'errors', 'e1'), { msg: 'y' }));
   await assertFails(deleteDoc(doc(db('O'), 'errors', 'e1')));
 });
+
+// ---- Per-helper permissions: members/{uid}.perms = {products, void} ----
+const grant = perms => env.withSecurityRulesDisabled(ctx => updateDoc(doc(ctx.firestore(), S, 'members', 'H'), { perms }));
+// An utang sale u1 for c1 with its entries (sale: 'u1'); c1's balance includes them.
+const seedUtangSale = (entries = [['v1', 5]]) => env.withSecurityRulesDisabled(async ctx => {
+  const d = ctx.firestore();
+  await setDoc(doc(d, S, 'sales', 'u1'), sale('H', { pay: 'utang', cust: 'c1' }));
+  for (const [id, amt] of entries) await setDoc(doc(d, S, 'entries', id), { cust: 'c1', t: 3, type: 'utang', amt, note: '', via: '', sale: 'u1', by: 'H' });
+  await setDoc(doc(d, S, 'customers', 'c1'), { name: 'Ana', phone: '', due: null, reminded: 0, bal: 5 + entries.reduce((s, e) => s + e[1], 0), lastEntry: entries.at(-1)[0] });
+});
+// The app's void batch: mark the sale voided, delete its entries, update the customer.
+const voidBatch = (uid, saleId, entryIds, cust) => {
+  const d = db(uid), b = writeBatch(d);
+  b.update(doc(d, S, 'sales', saleId), { voided: true, vt: 9 });
+  entryIds.forEach(id => b.delete(doc(d, S, 'entries', id)));
+  if (cust) b.update(doc(d, S, 'customers', 'c1'), cust);
+  return b.commit();
+};
+const prod = { name: 'x', price: 1, cost: 1, stock: 1, low: 1, packName: '', packSize: 0, packPrice: 0 };
+
+test('owner sets helper perms', () => assertSucceeds(updateDoc(doc(db('O'), S, 'members', 'H'), { perms: { products: true, void: false } })));
+test('owner sets perms on owner doc fails', () => assertFails(updateDoc(doc(db('O'), S, 'members', 'O'), { perms: { products: true } })));
+test('helper sets own perms fails', () => assertFails(updateDoc(doc(db('H'), S, 'members', 'H'), { perms: { products: true } })));
+test('perms with unknown key fails', () => assertFails(updateDoc(doc(db('O'), S, 'members', 'H'), { perms: { admin: true } })));
+test('perms value not bool fails', () => assertFails(updateDoc(doc(db('O'), S, 'members', 'H'), { perms: { products: 'yes' } })));
+test('owner changes helper role fails', () => assertFails(updateDoc(doc(db('O'), S, 'members', 'H'), { role: 'owner' })));
+
+test('products switch on: helper creates, edits price, deletes product', async () => {
+  await grant({ products: true });
+  await assertSucceeds(setDoc(doc(db('H'), S, 'products', 'p2'), prod));
+  await assertSucceeds(updateDoc(doc(db('H'), S, 'products', 'p1'), { price: 99, cost: 80 }));
+  await assertSucceeds(deleteDoc(doc(db('H'), S, 'products', 'p1')));
+});
+test('products switch off: helper create fails', async () => {
+  await grant({ products: false });
+  await assertFails(setDoc(doc(db('H'), S, 'products', 'p2'), prod));
+});
+test('void switch on only: helper create product fails', async () => {
+  await grant({ void: true });
+  await assertFails(setDoc(doc(db('H'), S, 'products', 'p2'), prod));
+});
+
+test('void switch on: helper voids cash sale', async () => {
+  await grant({ void: true });
+  await assertSucceeds(updateDoc(doc(db('H'), S, 'sales', 'a1'), { voided: true, vt: 1 }));
+});
+test('void switch on: helper voids already-voided sale fails', async () => {
+  await grant({ void: true });
+  await env.withSecurityRulesDisabled(ctx => updateDoc(doc(ctx.firestore(), S, 'sales', 'a1'), { voided: true, vt: 1 }));
+  await assertFails(updateDoc(doc(db('H'), S, 'sales', 'a1'), { voided: true, vt: 2 }));
+});
+test('void switch on: helper changes sale total fails', async () => {
+  await grant({ void: true });
+  await assertFails(updateDoc(doc(db('H'), S, 'sales', 'a1'), { voided: true, vt: 1, total: 0 }));
+});
+test('void helper voids utang sale', async () => {
+  await grant({ void: true }); await seedUtangSale();
+  await assertSucceeds(voidBatch('H', 'u1', ['v1'], { bal: increment(-5), lastEntry: null, vEntry: 'v1' }));
+});
+test('void helper voids utang sale with two entries', async () => {
+  await grant({ void: true }); await seedUtangSale([['v1', 5], ['v2', 3]]);
+  await assertSucceeds(voidBatch('H', 'u1', ['v1', 'v2'], { bal: increment(-8), lastEntry: null, vEntry: 'v1' }));
+});
+test('void helper lowers bal without voiding a sale fails', async () => {
+  await grant({ void: true }); await seedUtangSale();
+  await assertFails(updateDoc(doc(db('H'), S, 'customers', 'c1'), { bal: 0, vEntry: 'v1' }));
+});
+test('void helper raises bal in a void batch fails', async () => {
+  await grant({ void: true }); await seedUtangSale();
+  await assertFails(voidBatch('H', 'u1', ['v1'], { bal: increment(5), lastEntry: null, vEntry: 'v1' }));
+});
+test('void helper deletes entry whose sale is not voided in the batch fails', async () => {
+  await grant({ void: true }); await seedUtangSale();
+  const d = db('H'), b = writeBatch(d);
+  b.delete(doc(d, S, 'entries', 'v1'));
+  await assertFails(b.commit());
+});
+test('void helper vEntry names another customer entry fails', async () => {
+  await grant({ void: true }); await seedUtangSale();
+  await env.withSecurityRulesDisabled(async ctx => {
+    const d = ctx.firestore();
+    await setDoc(doc(d, S, 'customers', 'c2'), { name: 'Ben', phone: '', due: null, reminded: 0, bal: 5, lastEntry: null });
+    await updateDoc(doc(d, S, 'entries', 'v1'), { cust: 'c2' });
+  });
+  await assertFails(voidBatch('H', 'u1', ['v1'], { bal: increment(-5), vEntry: 'v1' }));
+});
+test('void switch off: whole void batch fails', async () => {
+  await grant({ void: false }); await seedUtangSale();
+  await assertFails(voidBatch('H', 'u1', ['v1'], { bal: increment(-5), lastEntry: null, vEntry: 'v1' }));
+});
+test('owner void batch with vEntry', async () => {
+  await seedUtangSale();
+  await assertSucceeds(voidBatch('O', 'u1', ['v1'], { bal: increment(-5), lastEntry: null, vEntry: 'v1' }));
+});
+test('owner update with vEntry on an unmigrated customer (no bal)', async () => {
+  await env.withSecurityRulesDisabled(ctx => setDoc(doc(ctx.firestore(), S, 'customers', 'c3'), { name: 'Cy', phone: '', due: null, reminded: 0 }));
+  await assertSucceeds(updateDoc(doc(db('O'), S, 'customers', 'c3'), { vEntry: null }));
+});

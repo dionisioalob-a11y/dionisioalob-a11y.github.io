@@ -7,6 +7,13 @@ service cloud.firestore {
     function memberDoc(sid) { return /databases/$(database)/documents/stores/$(sid)/members/$(uid()); }
     function isMember(sid) { return signedIn() && exists(memberDoc(sid)); }
     function isOwner(sid) { return signedIn() && exists(memberDoc(sid)) && get(memberDoc(sid)).data.role == 'owner'; }
+    // A helper power the owner switched on: members/{uid}.perms.{products|void}
+    function perm(sid, k) { return isMember(sid) && get(memberDoc(sid)).data.get('perms', {}).get(k, false) == true; }
+    // True when this request's batch voids sale {s} of store {sid} (not voided before, voided after).
+    function voidedNow(sid, s) {
+      let p = /databases/$(database)/documents/stores/$(sid)/sales/$(s);
+      return s is string && exists(p) && get(p).data.get('voided', false) != true && getAfter(p).data.get('voided', false) == true;
+    }
     // optional string field: absent, or a string of at most 200 chars
     function str(d, k) { return !(k in d) || d[k] == null || (d[k] is string && d[k].size() <= 200); }
     // optional number field: absent, null or a number
@@ -73,6 +80,10 @@ service cloud.firestore {
 
       match /members/{id} {
         allow read: if isMember(sid) || uid() == id;
+        // Owner switches a helper's powers; nothing else on a member doc changes.
+        allow update: if isOwner(sid) && resource.data.role == 'helper' && onlyKeys(['perms'])
+          && request.resource.data.perms is map && request.resource.data.perms.keys().hasOnly(['products', 'void'])
+          && request.resource.data.perms.get('products', false) is bool && request.resource.data.perms.get('void', false) is bool;
         // an owner can delete their own member doc only after the store doc is gone; a helper may leave (delete own)
         allow delete: if (isOwner(sid) && (id != uid() || !exists(/databases/$(database)/documents/stores/$(sid))))
           || (signedIn() && id == uid() && resource.data.role == 'helper');
@@ -103,9 +114,9 @@ service cloud.firestore {
             && num(request.resource.data, 'packSize') && num(request.resource.data, 'packPrice');
         }
         allow read: if isMember(sid);
-        allow delete: if isOwner(sid);
-        allow create: if isOwner(sid) && prodOk();
-        allow update: if (isOwner(sid) || (isMember(sid) && onlyKeys(['stock']))) && prodOk();
+        allow delete: if isOwner(sid) || perm(sid, 'products');
+        allow create: if (isOwner(sid) || perm(sid, 'products')) && prodOk();
+        allow update: if (isOwner(sid) || perm(sid, 'products') || (isMember(sid) && onlyKeys(['stock']))) && prodOk();
       }
 
       match /sales/{id} {
@@ -125,14 +136,17 @@ service cloud.firestore {
         // A sale is voided once: a second void (new vt) is refused, so its stock-return batch fails too.
         allow update: if isOwner(sid) && saleOk()
           && (resource.data.get('voided', false) != true || request.resource.data.get('vt', null) == resource.data.get('vt', null));
+        // A helper with the Void switch: only the void itself, once.
+        allow update: if perm(sid, 'void') && saleOk() && onlyKeys(['voided', 'vt'])
+          && request.resource.data.voided == true && resource.data.get('voided', false) != true;
         allow delete: if isOwner(sid);
       }
 
       match /customers/{id} {
         function custOk() {
-          return keysIn(['name', 'phone', 'due', 'reminded', 'bal', 'lastEntry'])
+          return keysIn(['name', 'phone', 'due', 'reminded', 'bal', 'lastEntry', 'vEntry'])
             && request.resource.data.name is string && str(request.resource.data, 'name') && str(request.resource.data, 'phone') && str(request.resource.data, 'due') && num(request.resource.data, 'reminded')
-            && num(request.resource.data, 'bal') && str(request.resource.data, 'lastEntry');
+            && num(request.resource.data, 'bal') && str(request.resource.data, 'lastEntry') && str(request.resource.data, 'vEntry');
         }
         function entryAt(e) { return /databases/$(database)/documents/stores/$(sid)/entries/$(e); }
         // lastEntry names an entry for this customer that this same write (batch) creates
@@ -152,9 +166,19 @@ service cloud.firestore {
               && request.resource.data.get('bal', null) == resource.data.get('bal', 0)
                 + (newEntryData().type == 'bayad' ? -newEntryData().amt : newEntryData().amt));
         }
+        // Helper with the Void switch: lower bal only while voiding this customer's sale. vEntry names one of
+        // that sale's entries, deleted in this same batch. (Rules can't sum the entries: the user accepted that.)
+        function voidUpdateOk() {
+          let v = request.resource.data.get('vEntry', null);
+          return onlyKeys(['bal', 'lastEntry', 'vEntry'])
+            && request.resource.data.get('bal', 0) <= resource.data.get('bal', 0)
+            && request.resource.data.get('lastEntry', null) in [null, resource.data.get('lastEntry', null)]
+            && v is string && exists(entryAt(v)) && !existsAfter(entryAt(v))
+            && get(entryAt(v)).data.cust == id && voidedNow(sid, get(entryAt(v)).data.get('sale', null));
+        }
         allow read: if isMember(sid);
         allow create: if isMember(sid) && custOk() && (isOwner(sid) || helperCreateOk());
-        allow update: if (isOwner(sid) || (isMember(sid) && helperUpdateOk()))
+        allow update: if (isOwner(sid) || (isMember(sid) && helperUpdateOk()) || (perm(sid, 'void') && voidUpdateOk()))
           && custOk();
         allow delete: if isOwner(sid);
       }
@@ -177,7 +201,8 @@ service cloud.firestore {
             && (!exists(custAt()) || get(custAt()).data.get('lastEntry', null) != id)));
         allow update: if isOwner(sid) && entryOk();
         // Only an existing entry: deleting a missing one would still apply its batch's balance change.
-        allow delete: if isOwner(sid) && resource != null;
+        allow delete: if (isOwner(sid) && resource != null)
+          || (perm(sid, 'void') && resource != null && voidedNow(sid, resource.data.get('sale', null)));
       }
     }
   }
