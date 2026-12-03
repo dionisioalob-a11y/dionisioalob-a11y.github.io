@@ -533,3 +533,65 @@ test('stock +/− and Save product ask first; Cancel changes nothing', async ({p
   await pop('Add this product?').getByRole('button', {name: 'Save'}).click();
   await expect(page.locator('main .ant-list-item', {hasText: 'Test Soap'})).toBeVisible();
 });
+
+// Owner makes a helper code; a fresh browser profile signs up and joins with it. Returns the helper's page.
+async function joinHelper(page, browser){
+  await page.locator('.pillbtn').click();
+  await page.getByRole('button', {name: 'Add helper'}).click();
+  const code = (await page.locator('.ant-drawer-open .otp-code').innerText()).trim();
+  await page.locator('.ant-drawer-open .ant-drawer-close').click();
+  const ctx = await browser.newContext({serviceWorkers: 'block', viewport: PHONE});
+  const h = await ctx.newPage();
+  await h.addInitScript(() => { try { localStorage.setItem('tindahan-lang', 'en'); } catch (e) {} });
+  await h.goto('/');
+  await h.waitForFunction(() => window.firebase && firebase.auth);
+  await h.evaluate(async e => { await firebase.auth().createUserWithEmailAndPassword(e, 'secret123'); }, `helper-${Date.now()}-${Math.random().toString(36).slice(2, 7)}@test.dev`);
+  await h.getByRole('button', {name: 'Join a store'}).click();
+  await h.getByRole('textbox').first().fill(code);
+  await h.getByRole('button', {name: 'Join store'}).click();
+  await expect(h.locator('.tile').first()).toBeVisible();
+  await h.addStyleTag({content: '.firebase-emulator-warning{display:none!important}'});
+  return h;
+}
+
+test('owner gives a helper products and void access', async ({page, browser}) => {
+  await newStore(page);
+  const h = await joinHelper(page, browser);
+  const helperRow = page.locator('.ant-drawer-open .ant-list-item', {hasText: 'helper-'});
+  const flip = async name => {
+    if (!await page.locator('.ant-drawer-open').isVisible()) await page.locator('.pillbtn').click();
+    await helperRow.getByRole('switch', {name}).click();
+  };
+
+  // Products on: the helper can add products and sees the cost field, without a reload.
+  await flip('Products');
+  await h.evaluate(() => { location.hash = 'stock'; });
+  await expect(h.getByRole('button', {name: 'Add product'})).toBeVisible({timeout: 20_000});
+  await h.getByRole('button', {name: 'Add product'}).click();
+  await expect(h.locator('.ant-drawer-open')).toContainText('Cost price');
+  await h.locator('.ant-drawer-open').getByRole('button', {name: 'Cancel'}).click();
+
+  // Void on: the helper voids their own cash sale and the stock comes back.
+  await flip('Void sales');
+  await h.evaluate(() => { location.hash = 'sell'; });
+  const stock0 = await stockOf(h, 'Egg');
+  await h.locator('.tile', {hasText: 'Egg'}).first().click();
+  await h.locator('.cartbtn').click();
+  await h.getByRole('button', {name: 'Complete cash sale'}).click();
+  await expect(h.locator('.ant-drawer-open .ant-drawer-title')).toHaveText('Sale saved');
+  await h.locator('.ant-drawer-open').getByRole('button', {name: 'New sale'}).click();
+  await h.evaluate(() => { location.hash = 'sales'; });
+  await h.locator('.list-card .ant-list-item').first().click();
+  await h.locator('.ant-drawer-open').getByRole('button', {name: 'Void sale'}).click();
+  await h.locator('.ant-popover:not(.ant-popover-hidden)').getByRole('button', {name: 'Void sale'}).click();
+  await h.evaluate(() => { location.hash = 'sell'; });
+  await expect.poll(() => stockOf(h, 'Egg'), {timeout: 20_000}).toBe(stock0);
+
+  // Products off again: Add product goes away. Owner-only items never show.
+  await flip('Products');
+  await h.evaluate(() => { location.hash = 'stock'; });
+  await expect(h.getByRole('button', {name: 'Add product'})).toHaveCount(0, {timeout: 20_000});
+  await h.locator('.pillbtn').click();
+  await expect(h.locator('.ant-drawer-open')).not.toContainText('Add helper');
+  await expect(h.locator('.ant-drawer-open')).not.toContainText('Load the sample store');
+});

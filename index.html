@@ -113,6 +113,8 @@ main.wrap{padding-top:14px;padding-bottom:190px} /* main.wrap so .wrap's padding
 .btnrow > *{flex:1}
 .filebtn{display:flex;align-items:center;justify-content:center;height:40px;border-radius:12px;border:1.5px dashed var(--line);cursor:pointer;font-weight:600}
 .filebtn input{display:none}
+.perm-row{display:flex;flex-wrap:wrap;gap:16px;margin-top:8px}
+.perm-row label{display:flex;align-items:center;gap:6px;cursor:pointer;color:var(--ink)}
 .loading{display:flex;justify-content:center;padding:80px 0}
 .chips{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 14px}
 .auth-hero{background:var(--brand);color:var(--onbrand);border-bottom:6px solid var(--sun)}
@@ -1286,6 +1288,8 @@ function addHelper(){
   return code;
 }
 const removeMember = uid => del(ref('members/' + uid)).catch(fail);
+// Owner switches one helper power: key is 'products' or 'void'.
+const setPerm = (uid, key, on) => { const r = ref('members/' + uid); track([r.path], r.update({['perms.' + key]: on})).catch(fail); };
 // Fresh sign-in for account deletion. Google/Apple: popup, returns true. Email: sends a link and returns false;
 // opening the link signs in fresh, and the user taps Delete my account again (it resumes where it stopped).
 async function reauth(){
@@ -1979,7 +1983,7 @@ function SettingsSheet({open, close, msg}){
       <${Input} size="large" maxLength=${100} value=${name} onChange=${e => setName(e.target.value)} onPressEnter=${() => A.setStoreName(name)} /><${Button} size="large" type="primary" onClick=${() => A.setStoreName(name)}>Save<//></div><//><//>
     <div class="sub-title">Helpers</div>
     <${Card} styles=${{body: {padding: '0 12px'}}}><${List} dataSource=${members} renderItem=${m => html`<${List.Item} key=${m.id} actions=${m.role === 'helper' ? [html`<${Popconfirm} title="Remove this helper?" description="They can no longer open this store." okText="Remove" cancelText="Keep" okButtonProps=${{danger: true}} onConfirm=${() => removeMember(m.id)}><${Button} danger>Remove<//><//>`] : []}>
-      <${List.Item.Meta} title=${U(m.name || m.email || '')} description=${html`<span>${m.email && m.email !== m.name ? m.email + ' ' : ''}<${Tag}>${m.role === 'owner' ? 'Owner' : 'Helper'}<//></span>`} /><//>`} /><//>
+      <${List.Item.Meta} title=${U(m.name || m.email || '')} description=${html`<span>${m.email && m.email !== m.name ? m.email + ' ' : ''}<${Tag}>${m.role === 'owner' ? 'Owner' : 'Helper'}<//></span>${m.role === 'helper' ? html`<div class="perm-row">${[['products', 'Products'], ['void', 'Void sales']].map(([k, l]) => html`<label key=${k}><${Switch} size="small" checked=${!!(m.perms && m.perms[k])} onChange=${v => setPerm(m.id, k, v)} /> ${l}</label>`)}</div>` : null}`} /><//>`} /><//>
     ${code ? html`<${Card} style=${{marginTop: 10, textAlign: 'center'}}>
       <div class="otp-code" style=${{fontSize: 30}}>${code}</div>
       <p class="muted" style=${{margin: '4px 0 10px'}}>Expires in 24 hours. Your helper taps Join a store and types this code.</p>
@@ -2255,7 +2259,7 @@ const TL = {
   'Helpers': 'Mga katulong', 'Add helper': 'Magdagdag ng katulong', 'Owner': 'May-ari', 'Helper': 'Katulong', 'Copy code': 'Kopyahin ang code',
   'Code copied': 'Nakopya ang code', 'Select the code and copy it': 'Piliin ang code at kopyahin',
   'Expires in 24 hours. Your helper taps Join a store and types this code.': 'Mag-e-expire sa loob ng 24 oras. Pipindutin ng katulong mo ang Sumali sa tindahan at ita-type ang code na ito.',
-  'Remove this helper?': 'Alisin ang katulong na ito?', 'They can no longer open this store.': 'Hindi na nila mabubuksan ang tindahang ito.',
+  'Remove this helper?': 'Alisin ang katulong na ito?', 'Products': 'Mga produkto', 'Void sales': 'Mag-void ng benta', 'They can no longer open this store.': 'Hindi na nila mabubuksan ang tindahang ito.',
   'Delete my account': 'Burahin ang account ko', 'Delete your account and your store?': 'Burahin ang account mo at ang tindahan mo?', 'Delete your account?': 'Burahin ang account mo?',
   'Save a backup file first. Every record is deleted and your helpers lose access. This can’t be undone.': 'Mag-save muna ng backup. Mabubura ang lahat ng record at mawawalan ng access ang mga katulong mo. Hindi na ito maibabalik.',
   'You leave this store and your sign-in is removed. This can’t be undone.': 'Aalis ka sa tindahang ito at mabubura ang sign-in mo. Hindi na ito maibabalik.',
