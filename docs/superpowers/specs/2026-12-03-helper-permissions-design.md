@@ -47,7 +47,7 @@ The user picked A.
 - **entries delete**: allowed for the owner as today. Also allowed for `perm(sid, 'void')` when the entry exists, has a `sale` field, and that sale is voided in this same batch (`getAfter(sale).voided == true` and `get(sale).voided != true`).
 - **customers update**: also allowed for `perm(sid, 'void')` when only `bal`, `lastEntry` and a new field `vEntry` change, the new `bal` is at most the old one (`resource.data.get('bal', 0)`, for customers not yet migrated), `lastEntry` is unchanged or set to null, **and the batch is a real void of this customer's sale**. `vEntry` names one entry this batch deletes: it existed before (`exists`), is gone after (`!existsAfter`), its `cust == id`, and its `sale` is voided in this same batch. (Builder's call: `vEntry` versus another way to tie the write to the void.)
   - `custOk` keys gain `vEntry`; `A.voidSale` ([index.html:1131](index.html)) sets it, for the owner too, so one code path; backup and restore carry it like any other customer field.
-  - **Known gap, accepted by the user:** rules can't sum the deleted entries' amounts. So a helper with Void could lower a balance by more than the voided sale, but only while voiding a real utang sale of that customer, and never raise it.
+  - **Known gap, accepted by the user:** rules can't sum the deleted entries' amounts. A helper with Void must lower the balance by exactly the entry amount for sales whose entry id is the sale id (all the app's own sales, and the only kind helpers can create). Only on older sales with several entries could they lower it by more, and only while voiding a real utang sale of that customer. They can never raise it.
 - The void batch's product stock increments already pass the stock-only rule.
 
 ## App (`index.html`)

@@ -366,3 +366,45 @@ test('owner update with vEntry on an unmigrated customer (no bal)', async () => 
   await env.withSecurityRulesDisabled(ctx => setDoc(doc(ctx.firestore(), S, 'customers', 'c3'), { name: 'Cy', phone: '', due: null, reminded: 0 }));
   await assertSucceeds(updateDoc(doc(db('O'), S, 'customers', 'c3'), { vEntry: null }));
 });
+
+// ---- Review fix: a Void helper can't forge a void to wipe a balance ----
+// The app's own utang sale: entry id == sale id (index.html, sell flow).
+const seedNewUtangSale = (amt = 7) => env.withSecurityRulesDisabled(async ctx => {
+  const d = ctx.firestore();
+  await setDoc(doc(d, S, 'sales', 'u2'), sale('H', { pay: 'utang', cust: 'c1', total: amt }));
+  await setDoc(doc(d, S, 'entries', 'u2'), { cust: 'c1', t: 3, type: 'utang', amt, note: '', via: '', sale: 'u2', by: 'H' });
+  await setDoc(doc(d, S, 'customers', 'c1'), { name: 'Ana', phone: '', due: null, reminded: 0, bal: 5 + amt, lastEntry: 'u2' });
+});
+const zeroEntry = (id, saleId) => entryBatch('H', id, { cust: 'c1', t: 4, type: 'utang', amt: 0, note: '', via: '', sale: saleId, by: 'H' });
+
+test('helper creates entry whose sale is not its own id fails', async () => {
+  await assertFails(zeroEntry('e9', 'a1'));
+});
+test('void helper voids new-style utang sale by its exact amount', async () => {
+  await grant({ void: true }); await seedNewUtangSale(7);
+  await assertSucceeds(voidBatch('H', 'u2', ['u2'], { bal: increment(-7), lastEntry: null, vEntry: 'u2' }));
+});
+test('void helper lowers more than a new-style sale amount fails', async () => {
+  await grant({ void: true }); await seedNewUtangSale(7);
+  await assertFails(voidBatch('H', 'u2', ['u2'], { bal: 0, lastEntry: null, vEntry: 'u2' }));
+});
+test('void attack: fake 0 utang sale then void to wipe balance fails', async () => {
+  await grant({ void: true });
+  await assertSucceeds(setDoc(doc(db('H'), S, 'sales', 'x1'), sale('H', { pay: 'utang', cust: 'c1', total: 0 })));
+  await assertSucceeds(zeroEntry('x1', 'x1'));
+  await assertFails(voidBatch('H', 'x1', ['x1'], { bal: 0, lastEntry: null, vEntry: 'x1' }));
+});
+test('void attack: 0 entry on a cash sale then void to wipe balance fails', async () => {
+  await grant({ void: true });
+  await assertSucceeds(zeroEntry('a1', 'a1'));
+  await assertFails(voidBatch('H', 'a1', ['a1'], { bal: 0, lastEntry: null, vEntry: 'a1' }));
+});
+test('void attack: another customer utang sale fails', async () => {
+  await grant({ void: true });
+  await env.withSecurityRulesDisabled(async ctx => {
+    const d = ctx.firestore();
+    await setDoc(doc(d, S, 'sales', 'b1'), sale('H', { pay: 'utang', cust: 'c2', total: 0 }));
+    await setDoc(doc(d, S, 'entries', 'b1'), { cust: 'c1', t: 3, type: 'utang', amt: 0, note: '', via: '', sale: 'b1', by: 'O' });
+  });
+  await assertFails(voidBatch('H', 'b1', ['b1'], { bal: 0, lastEntry: null, vEntry: 'b1' }));
+});

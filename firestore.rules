@@ -166,15 +166,21 @@ service cloud.firestore {
               && request.resource.data.get('bal', null) == resource.data.get('bal', 0)
                 + (newEntryData().type == 'bayad' ? -newEntryData().amt : newEntryData().amt));
         }
-        // Helper with the Void switch: lower bal only while voiding this customer's sale. vEntry names one of
-        // that sale's entries, deleted in this same batch. (Rules can't sum the entries: the user accepted that.)
+        // Helper with the Void switch: lower bal only while voiding this customer's utang sale. vEntry names one of
+        // that sale's entries, deleted in this same batch. An entry whose id is the sale id (the app's own sales,
+        // and the only kind helpers can create) must lower bal by exactly its amount. Older sales may have several
+        // entries; rules can't sum them, so there bal may only go down (the user accepted that).
         function voidUpdateOk() {
           let v = request.resource.data.get('vEntry', null);
+          let e = get(entryAt(v)).data;
+          let sa = e.get('sale', null);
+          let sd = get(/databases/$(database)/documents/stores/$(sid)/sales/$(sa)).data;
           return onlyKeys(['bal', 'lastEntry', 'vEntry'])
             && request.resource.data.get('bal', 0) <= resource.data.get('bal', 0)
             && request.resource.data.get('lastEntry', null) in [null, resource.data.get('lastEntry', null)]
             && v is string && exists(entryAt(v)) && !existsAfter(entryAt(v))
-            && get(entryAt(v)).data.cust == id && voidedNow(sid, get(entryAt(v)).data.get('sale', null));
+            && e.cust == id && voidedNow(sid, sa) && sd.get('cust', null) == id && sd.get('pay', null) == 'utang'
+            && (v != sa || request.resource.data.get('bal', 0) == resource.data.get('bal', 0) - e.amt);
         }
         allow read: if isMember(sid);
         allow create: if isMember(sid) && custOk() && (isOwner(sid) || helperCreateOk());
@@ -197,6 +203,7 @@ service cloud.firestore {
         // The owner is exempt: restore and migration write entries in bulk.
         allow create: if isMember(sid) && entryOk()
           && (isOwner(sid) || (request.resource.data.by == uid()
+            && request.resource.data.get('sale', null) in [null, id]
             && getAfter(custAt()).data.get('lastEntry', null) == id
             && (!exists(custAt()) || get(custAt()).data.get('lastEntry', null) != id)));
         allow update: if isOwner(sid) && entryOk();
